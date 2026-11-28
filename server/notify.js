@@ -73,14 +73,18 @@ export function messages(changes, { sale } = {}) {
           total(v, 'now') > 0 ? `${money(total(v, 'now'))} all time` : null);
       }
     } else if (kind === 'reviews') {
-      const written = whole(sum('reviews_total')), ratings = whole(sum('rating_count')), avg = of('rating')[0]?.now;
-      const count = of('rating_count')[0]?.now, review = of('reviews_total')[0]?.detail;
+      const written = whole(sum('reviews_total')), review = of('reviews_total')[0]?.detail;
+      // New ratings by storefront (rating_count_<cc>), the most first: "US 2, CA 1".
+      const by = rows.filter((r) => /^rating_count_[a-z]{2}$/.test(r.metric) && whole(r.delta) > 0).sort((a, b) => b.delta - a.delta || a.metric.localeCompare(b.metric));
+      const ratings = by.reduce((n, r) => n + whole(r.delta), 0), now = by[0]?.detail || {};
+      const where = by.length === 1 ? by[0].metric.slice(-2).toUpperCase() : by.map((r) => `${r.metric.slice(-2).toUpperCase()} ${num(r.delta)}`).join(', ');
       if (written > 0) {
         title = `${game}: ${written === 1 ? 'a new review' : `${written} new reviews`} on the App Store`;
         body = review ? `${stars(review.rating)} ${review.title ? `${review.title}: ` : ''}${String(review.body || '').slice(0, 160)}` : 'Open the dashboard to read it.';
       } else if (ratings > 0) {
-        title = `${game}: ${plural(ratings, 'new rating')} on the App Store`;
-        body = avg != null ? `Average ${(Math.round(avg * 100) / 100).toFixed(2)} ★${count ? ` from ${plural(count, 'rating')}` : ''}` : 'Open the dashboard for the average.';
+        title = `${game}: ${plural(ratings, 'new rating')} (${where}) on the App Store`;
+        const avg = Number(now.rating), count = whole(now.count);
+        body = now.rating != null && Number.isFinite(avg) ? `Average ${(Math.round(avg * 100) / 100).toFixed(2)} ★${count ? ` from ${plural(count, 'rating')}` : ''}` : 'Open the dashboard for the average.';
       }
     } else if (kind === 'sync') {
       const bad = rows.filter((r) => r.failing), good = rows.filter((r) => !r.failing);

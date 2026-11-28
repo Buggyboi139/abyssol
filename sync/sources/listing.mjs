@@ -36,6 +36,19 @@ export function versionNewer(a, b) {
   return false;
 }
 
+/**
+ * The last good count and rating for each storefront, from the last listing fact
+ * (its counts, or by_storefront for a fact written before counts were kept).
+ */
+async function lastCounts(ctx) {
+  let f = null;
+  try { f = ctx.fact ? await ctx.fact('listing.ios') : null; } catch { /* without it, every read is taken as it is */ }
+  const out = {}, rated = new Map((f?.by_storefront || []).map((s) => [s.cc, s]));
+  for (const [cc, n] of Object.entries(f?.counts || {})) out[cc] = { count: Number(n) || 0, rating: Number(rated.get(cc)?.rating) || 0 };
+  for (const [cc, s] of rated) out[cc] ||= { count: Number(s.count) || 0, rating: Number(s.rating) || 0 };
+  return out;
+}
+
 const lookup = async (ctx, appId, cc) => (await getJson(ctx.fetchImpl, `${ITUNES}/lookup?id=${encodeURIComponent(appId)}&country=${cc}`, { retries: 1 })).results?.[0] || null;
 
 /**
@@ -63,14 +76,30 @@ export async function run(ctx) {
   const put = (key, value, date = today) => { rows.add('ios', date, key, value); rows.add('all', date, key, value); };
 
   // ---- Rating, a storefront at a time ----
+  // Each storefront's all-time count (userRatingCount, never the current version's) goes in as
+  // rating_count_<cc>, which is what the ratings notification watches. Apple's lookup sometimes
+  // answers 0 ratings for a storefront that has some (seen on 2026-11-28, from its own servers,
+  // a day after a release): a read of 0 or no answer where the last good read had ratings is a
+  // bad read. Its storefront keeps its last good count and writes nothing, and the run reports a
+  // sync problem. A smaller count that isn't 0 is taken (Apple can remove ratings).
   const fronts = (game.storefronts?.length ? game.storefronts : ['us']).filter((c) => /^[a-z]{2}$/.test(c));
-  const by = []; let app = null, failed = 0;
+  const last = await lastCounts(ctx);
+  const by = [], counts = {}, bad = []; let app = null, failed = 0;
   for (const cc of fronts) {
-    try {
-      const a = await lookup(ctx, appId, cc);
-      if (a) { app ||= a; if (a.userRatingCount > 0) by.push({ cc, rating: a.averageUserRating, count: a.userRatingCount }); }
-    } catch { failed++; }
+    let a = null;
+    try { a = await lookup(ctx, appId, cc); } catch { failed++; }
     await pause();
+    const n = a ? Math.max(0, Math.round(Number(a.userRatingCount) || 0)) : null, had = last[cc] || null;
+    if (a) app ||= a;
+    if (had && had.count > 0 && !(n > 0)) {
+      bad.push(cc); counts[cc] = had.count;
+      by.push({ cc, rating: had.rating, count: had.count, held: true });
+      continue;
+    }
+    if (n == null) continue; // not sold there, or the lookup failed for a storefront with no ratings
+    counts[cc] = n;
+    put(`rating_count_${cc}`, n);
+    if (n > 0) by.push({ cc, rating: Number(a.averageUserRating) || 0, count: n });
   }
   if (!app) return { status: 'error', message: `The App Store has no listing for app ${appId} in ${fronts.join(', ')}${failed ? ' (lookups failed)' : ''}` };
   if (failed) notes.push(`${failed} storefront lookups failed`);
@@ -124,7 +153,7 @@ export async function run(ctx) {
 
   const facts = [
     { key: 'listing.ios', value: {
-      store: 'App Store', checked_at: new Date(ctx.now).toISOString(), rating, rating_count: count, by_storefront: by, storefronts: fronts,
+      store: 'App Store', checked_at: new Date(ctx.now).toISOString(), rating, rating_count: count, by_storefront: by, counts, storefronts: fronts,
       version: onSaleVersion, icon: app.artworkUrl512 || app.artworkUrl100 || null, version_released: app.currentVersionReleaseDate || null, released: app.releaseDate || null,
       pending: pending.map(({ version, label, release, created }) => ({ version, label, release, created })),
       reviews_total: reviewsTotal, reviews: reviews || null, connected: versions !== null || reviews !== null,
@@ -132,8 +161,9 @@ export async function run(ctx) {
     { key: 'listing.search', value: { store: 'App Store', storefront: fronts[0], depth: RANK_DEPTH, checked_at: new Date(ctx.now).toISOString(), terms } },
   ];
   const daily = rows.daily;
-  return {
-    status: 'ok', daily, hourly: [], facts,
-    message: `${daily.length} rows: ${rating == null ? 'no ratings yet' : `${rating.toFixed(2)} from ${count} ratings`}, ${onSaleVersion} on sale${pending.length ? `, ${pending[0].version} ${pending[0].label.toLowerCase()}` : ''}, ${terms.filter((t) => t.rank).length} of ${terms.length} search terms ranked${notes.length ? '. ' + notes.join('; ') : ''}`,
-  };
+  const summary = `${daily.length} rows: ${rating == null ? 'no ratings yet' : `${rating.toFixed(2)} from ${count} ratings`}, ${onSaleVersion} on sale${pending.length ? `, ${pending[0].version} ${pending[0].label.toLowerCase()}` : ''}, ${terms.filter((t) => t.rank).length} of ${terms.length} search terms ranked${notes.length ? '. ' + notes.join('; ') : ''}`;
+  // A bad rating read is a sync problem (its own notification), but what did come in is still written.
+  // No numbers in it: an error's message is printed in the public Actions log.
+  if (bad.length) return { status: 'error', write: true, daily, hourly: [], facts, message: `The App Store's lookup gave no ratings for ${bad.map((c) => c.toUpperCase()).join(', ')}, which had some: kept the last good counts` };
+  return { status: 'ok', daily, hourly: [], facts, message: summary };
 }

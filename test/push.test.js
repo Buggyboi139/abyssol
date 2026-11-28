@@ -132,24 +132,91 @@ test('each rise is told once, a fall and a first sight are noted without a word,
   expect(messages(await rpc(pg, 'dashboard_push_changes')).map((m) => m.title)).toEqual(['Pearl Tide: Google Play syncing again']);
 });
 
-test('a written review is told with its stars and words, a rating with the new average', async () => {
+test('a written review is told with its stars and words, new ratings by storefront with the new average', async () => {
   await games();
+  const fact = (value) => rpc(pg, 'dashboard_upsert_facts', { p_facts: [{ game_slug: 'pearl-tide', key: 'listing.ios', value }] });
   await metric('pearl-tide', 'listing', 'ios', '2026-11-26', 'reviews_total', 4);
-  await metric('pearl-tide', 'listing', 'ios', '2026-11-26', 'rating_count', 30);
+  await metric('pearl-tide', 'listing', 'ios', '2026-11-26', 'rating_count_us', 30);
   await metric('pearl-tide', 'listing', 'ios', '2026-11-26', 'rating', 4.6);
   await rpc(pg, 'dashboard_push_changes');
-  await rpc(pg, 'dashboard_upsert_facts', { p_facts: [{ game_slug: 'pearl-tide', key: 'listing.ios', value: { reviews: [{ rating: 5, title: 'Lovely', body: 'So calm.' }] } }] });
+  await fact({ reviews: [{ rating: 5, title: 'Lovely', body: 'So calm.' }], rating: 4.61, rating_count: 31 });
   await metric('pearl-tide', 'listing', 'ios', '2026-11-27', 'reviews_total', 5);
-  await metric('pearl-tide', 'listing', 'ios', '2026-11-27', 'rating_count', 31);
+  await metric('pearl-tide', 'listing', 'ios', '2026-11-27', 'rating_count_us', 31);
   await metric('pearl-tide', 'listing', 'ios', '2026-11-27', 'rating', 4.61);
   expect(messages(await rpc(pg, 'dashboard_push_changes')).map((m) => `${m.title} | ${m.body}`)).toEqual(['Pearl Tide: a new review on the App Store | ★★★★★ Lovely: So calm.']);
-  await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating_count', 33);
+  await fact({ rating: 4.58, rating_count: 34 });
+  await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating_count_us', 33);
+  await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating_count_ca', 0); // a storefront's first sight: noted, not told
   await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating', 4.58);
   await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'reviews_total', 5);
-  expect(messages(await rpc(pg, 'dashboard_push_changes')).map((m) => `${m.title} | ${m.body}`)).toEqual(['Pearl Tide: 2 new ratings on the App Store | Average 4.58 ★ from 33 ratings']);
+  expect(messages(await rpc(pg, 'dashboard_push_changes')).map((m) => `${m.title} | ${m.body}`)).toEqual(['Pearl Tide: 2 new ratings (US) on the App Store | Average 4.58 ★ from 34 ratings']);
+  await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating_count_ca', 1);
+  await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating_count_us', 35);
+  expect(messages(await rpc(pg, 'dashboard_push_changes')).map((m) => m.title)).toEqual(['Pearl Tide: 3 new ratings (US 2, CA 1) on the App Store']);
   // A move in the average alone says nothing.
   await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating', 4.59);
   expect(messages(await rpc(pg, 'dashboard_push_changes'))).toEqual([]);
+  // A storefront's count that falls and comes back is not new (a high-water mark).
+  await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating_count_us', 34);
+  expect(messages(await rpc(pg, 'dashboard_push_changes'))).toEqual([]);
+  await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating_count_us', 35);
+  expect(messages(await rpc(pg, 'dashboard_push_changes'))).toEqual([]);
+});
+
+// 2026-11-28: Apple's lookup said 0 ratings now and then for storefronts that had them. The sync saved the
+// 0, and the next good read told all 5 ratings as new, twice. Through the real listing sync: a good read,
+// bad ones (0 ratings, no result, an HTTP error), then a good read with the same numbers tells no rating.
+test('a bad App Store read is a sync problem and never makes ratings look new', async () => {
+  await games();
+  const truth = { us: [3, 2.66667], ca: [1, 5], gb: [1, 5] };
+  let mode = 'good';
+  const apple = async (url) => {
+    const u = new URL(url);
+    if (u.host !== 'itunes.apple.com') return new Response('not found', { status: 404 });
+    if (u.pathname === '/search') return Response.json({ resultCount: 0, results: [] });
+    const cc = u.searchParams.get('country'), [n, avg] = truth[cc] || [0, 0];
+    if (mode === 'error' && cc === 'us') return new Response('busy', { status: 503 });
+    if (mode === 'empty' && cc === 'ca') return Response.json({ resultCount: 0, results: [] });
+    const zero = mode === 'zero' || (mode !== 'good' && cc !== 'us' && cc !== 'ca');
+    return Response.json({ resultCount: 1, results: [{ trackId: 6820164397, version: '1.3.9', userRatingCount: zero ? 0 : n, userRatingCountForCurrentVersion: zero ? 0 : n, averageUserRating: zero ? 0 : avg }] });
+  };
+  const g = loadGames().filter((x) => x.slug === 'pearl-tide').map((x) => ({ ...x, storefronts: ['us', 'ca', 'gb'], search_terms: [] }));
+  const run = async (m) => {
+    mode = m;
+    const r = await sync({ what: 'listing', games: g, env, fetchImpl: dbFetch(pg, DB, apple), pause: 0, now: Date.parse('2026-11-28T20:00:00Z') });
+    return { run: r.runs[0], told: r.pushed.messages.map((x) => `${x.kind}: ${x.title}`) };
+  };
+  const counts = async () => Object.fromEntries((await pg.query(`select metric_key, metric_value from metrics_daily where game_slug = 'pearl-tide' and source = 'listing' and platform = 'ios' and metric_key like 'rating_count%' and date = '2026-11-28' order by 1`)).rows.map((r) => [r.metric_key, +r.metric_value]));
+
+  // This test's own storefront counts, from nothing.
+  await pg.query(`delete from metrics_daily where game_slug = 'pearl-tide' and source = 'listing' and metric_key like 'rating_count_%'`);
+  await pg.query(`delete from push_state where key like 'pearl-tide|listing|ios|rating_count_%'`);
+  let r = await run('good');
+  expect(r.run.status).toBe('ok');
+  expect(r.told.filter((t) => t.startsWith('reviews'))).toEqual([]); // first sight: noted, not told
+  const before = await counts();
+  expect(before).toMatchObject({ rating_count: 5, rating_count_ca: 1, rating_count_gb: 1 });
+
+  const sync_told = [];
+  for (const m of ['zero', 'empty', 'error']) {
+    r = await run(m);
+    expect(r.run.status).toBe('error');
+    expect(r.run.message).toMatch(/^The App Store's lookup gave no ratings for .*: kept the last good counts$/);
+    expect(r.run.message).not.toMatch(/\d/); // no numbers in what the public log prints
+    expect(r.told.filter((t) => t.startsWith('reviews'))).toEqual([]);
+    expect(await counts()).toEqual(before); // nothing bad saved over the last good counts
+    sync_told.push(...r.told.filter((t) => t.startsWith('sync')));
+  }
+  expect(sync_told).toEqual(['sync: Pearl Tide: the store listing stopped syncing']); // once, not each hour
+  r = await run('good');
+  expect(r.run.status).toBe('ok');
+  expect(r.told).toEqual(['sync: Pearl Tide: the store listing syncing again']); // and no ratings
+  expect(await counts()).toEqual(before);
+
+  // A real new rating is told by its storefront.
+  truth.us = [4, 3];
+  r = await run('good');
+  expect(r.told.filter((t) => t.startsWith('reviews'))).toEqual(['reviews: Pearl Tide: 1 new rating (US) on the App Store']);
 });
 
 test('a sale reaches the phone from the webhook within the request, named, and only to devices that want sales; a gone device is forgotten', async () => {

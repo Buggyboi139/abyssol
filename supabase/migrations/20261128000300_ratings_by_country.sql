@@ -3,8 +3,9 @@
 -- not from the sum. On 2026-11-28 Apple's lookup answered 0 ratings now and then for
 -- storefronts that had some; the sync saved that 0 as the day's total, the watched
 -- number fell without a word, and the next good read told all 5 ratings as new, twice.
--- The listing sync now never saves such a read (sync/sources/listing.mjs), and here a storefront's count is a high-water mark: a fall is not taken, so only a
--- count above the highest one told is new.
+-- The listing sync now never saves such a read (sync/sources/listing.mjs), and here a
+-- storefront's count is a high-water mark: a fall is not taken, so only a count above
+-- the highest one told is new.
 
 -- A game's fact by key, for the sync's sources (the listing's last good counts).
 create or replace function public.dashboard_fact(p_slug text, p_key text)

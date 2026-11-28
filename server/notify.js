@@ -21,7 +21,8 @@ const money = (v) => `$${(Math.round((Number(v) || 0) * 100) / 100).toLocaleStri
 const stars = (n) => '★'.repeat(Math.max(0, Math.min(5, whole(n)))) + '☆'.repeat(Math.max(0, 5 - Math.min(5, whole(n))));
 // "2 Android, 1 iOS": how a rise splits over the platforms, largest first.
 const split = (rows) => rows.filter((r) => whole(r.delta) > 0).sort((a, b) => b.delta - a.delta).map((r) => `${num(r.delta)} ${PLAT[r.platform]}`).join(', ');
-const total = (rows, key) => rows.reduce((n, r) => n + Number(r[key] || 0), 0);
+// The whole game's count for today or all time (every platform, both stores), as the database gives it.
+const total = (rows, key) => { const g = rows.find((r) => r[`game_${key === 'now' ? 'total' : 'today'}`] != null); return g ? Number(g[`game_${key === 'now' ? 'total' : 'today'}`]) : rows.reduce((n, r) => n + Number(r[key] || 0), 0); };
 // A store's report day, "Wed, Nov 26" (a date with no time: read as UTC).
 const day = (d) => new Date(`${String(d).slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
 // Only an https picture from Apple's own image servers goes out as the notification's picture.

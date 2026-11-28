@@ -115,7 +115,7 @@ test('each rise is told once, a fall and a first sight are noted without a word,
   let c = await rpc(pg, 'dashboard_push_changes');
   expect(c.map((x) => [x.kind, x.platform || x.source, x.delta ?? x.failing])).toEqual([['players', 'ios', 2], ['sync', 'google', true]]);
   expect(messages(c)).toEqual([
-    { game_slug: 'pearl-tide', kind: 'players', title: 'Pearl Tide: 2 new players', body: '2 iOS · 12 all time', url: '/#/game/pearl-tide', tag: 'players-pearl-tide' },
+    { game_slug: 'pearl-tide', kind: 'players', title: 'Pearl Tide: 2 new players', body: '2 iOS · 18 all time', url: '/#/game/pearl-tide', tag: 'players-pearl-tide' },
     { game_slug: 'pearl-tide', kind: 'sync', title: 'Pearl Tide: Google Play stopped syncing', body: 'Play said 403', url: '/#/game/pearl-tide', tag: 'sync-pearl-tide' },
   ]);
   await pg.query(`insert into sync_runs (source, game_slug, status, message) values ('google', 'pearl-tide', 'error', 'Play said 403')`);

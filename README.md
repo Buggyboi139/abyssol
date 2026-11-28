@@ -80,7 +80,7 @@ and "No live data yet". Its sync is skipped, and the skip is recorded.
 
    Because GitHub's `schedule` trigger drops and delays hourly jobs under load,
    a Cloudflare Worker Cron Trigger (`worker/sync-cron.js`) dispatches
-   `sync-hourly.yml` (`7 * * * *`) and `sync-daily.yml` (`20 2,14 * * *`) on
+   `sync-hourly.yml` (`7 * * * *`, and with `what: quick`, every source but the store listing, at `22,37,52 * * * *`) and `sync-daily.yml` (`20 2,14 * * *`) on
    time via `workflow_dispatch`. Deploy it and add a fine-grained GitHub token
    scoped to this repository with **Actions: Read and write**:
 

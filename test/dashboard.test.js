@@ -691,11 +691,13 @@ test('the Cloudflare cron worker dispatches hourly and daily GitHub workflows', 
   globalThis.fetch = okFetch;
   try {
     await syncCron.scheduled({ cron: '7 * * * *' }, baseEnv);
+    await syncCron.scheduled({ cron: '22,37,52 * * * *' }, baseEnv);
     await syncCron.scheduled({ cron: '20 2,14 * * *' }, baseEnv);
   } finally {
     globalThis.fetch = prevFetch;
   }
-  expect(calls.map((c) => c.url.split('/').at(-2))).toEqual(['sync-hourly.yml', 'sync-hourly.yml', 'sync-daily.yml']);
+  expect(calls.map((c) => c.url.split('/').at(-2))).toEqual(['sync-hourly.yml', 'sync-hourly.yml', 'sync-hourly.yml', 'sync-daily.yml']);
+  expect(JSON.parse(calls[2].opts.body)).toEqual({ ref: 'main', inputs: { what: 'quick' } });
   await expect(syncCron.scheduled({ cron: '0 0 * * *' }, baseEnv)).rejects.toThrow(/Unknown cron/);
   await expect(dispatchWorkflow('sync-hourly.yml', { GITHUB_REPO: 'Buggyboi139/abyssol' }, okFetch)).rejects.toThrow(/GITHUB_TOKEN/);
   await expect(dispatchWorkflow('sync-hourly.yml', baseEnv, async () => new Response('forbidden', { status: 403 }))).rejects.toThrow(/403/);

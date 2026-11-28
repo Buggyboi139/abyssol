@@ -3,7 +3,8 @@
 //
 //   node sync/run.mjs <what> [options]
 //
-//   what       hourly (listing, revenuecat, posthog, supabase_game), daily (apple, google),
+//   what       hourly (listing, revenuecat, posthog, supabase_game), quick (the same without
+//              the listing), daily (apple, google),
 //              all, or source names separated by commas
 //   --game     one game's slug (default: every game in config/games.json)
 //   --days     how many days back to pull (default 3 for hourly, 10 for daily)
@@ -30,7 +31,9 @@ import { notifyChanges } from '../server/notify.js';
 
 // The listing goes first: it learns which version is on sale, which RevenueCat's tester rule reads.
 export const SOURCES = { listing, revenuecat, posthog, apple, google, supabase_game };
-export const GROUPS = { hourly: ['listing', 'revenuecat', 'posthog', 'supabase_game'], daily: ['apple', 'google'], all: Object.keys(SOURCES) };
+// quick runs every 15 minutes between the hourly runs: the sources that change by the minute (the listing's
+// iTunes calls stay hourly: Apple limits them to about 20 a minute).
+export const GROUPS = { hourly: ['listing', 'revenuecat', 'posthog', 'supabase_game'], quick: ['revenuecat', 'posthog', 'supabase_game'], daily: ['apple', 'google'], all: Object.keys(SOURCES) };
 
 /**
  * One sync pass. Returns {runs, daily, hourly}: a run per source and game, and

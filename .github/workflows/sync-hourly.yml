@@ -1,4 +1,4 @@
-# Hourly pull: the store listing (ratings, reviews, versions, search ranks),
+# Hourly pull (and every 15 minutes a quick one, without the listing, from the cron worker): the store listing (ratings, reviews, versions, search ranks),
 # RevenueCat, PostHog, and each game's own database counts.
 # A source with no secret set is skipped and says so; a platform that is not
 # live is skipped too. Results land in the central database (sync_runs) and in
@@ -10,6 +10,10 @@ on:
     - cron: '7 * * * *'
   workflow_dispatch:
     inputs:
+      what:
+        description: hourly (every source) or quick (no store listing; the cron worker's runs at :22, :37, :52)
+        required: false
+        default: hourly
       days:
         description: Days back to pull (default 3)
         required: false
@@ -67,6 +71,7 @@ jobs:
       GAME4_POSTHOG_PERSONAL_API_KEY: ${{ secrets.GAME4_POSTHOG_PERSONAL_API_KEY }}
       GAME4_POSTHOG_HOST: ${{ secrets.GAME4_POSTHOG_HOST }}
       GAME4_GAME_DB_URL: ${{ secrets.GAME4_GAME_DB_URL }}
+      INPUT_WHAT: ${{ inputs.what }}
       INPUT_DAYS: ${{ inputs.days }}
       INPUT_GAME: ${{ inputs.game }}
     steps:
@@ -82,6 +87,7 @@ jobs:
             exit 0
           fi
           args=(hourly)
+          if [[ "$INPUT_WHAT" == quick ]]; then args=(quick); fi
           if [[ "$INPUT_DAYS" =~ ^[0-9]+$ ]]; then args+=(--days "$INPUT_DAYS"); fi
           if [[ "$INPUT_GAME" =~ ^[a-z0-9-]+$ ]]; then args+=(--game "$INPUT_GAME"); fi
           bun sync/run.mjs "${args[@]}"

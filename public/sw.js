@@ -9,9 +9,11 @@ self.addEventListener('push', (event) => {
   let m = {};
   try { m = event.data ? event.data.json() : {}; } catch { m = { body: event.data?.text() || '' }; }
   const url = typeof m.url === 'string' && m.url.startsWith('/') ? m.url : '/';
+  // The game's own App Store icon as the picture, so the game is plain at a glance; the dashboard's otherwise.
+  const icon = typeof m.icon === 'string' && /^https:\/\/[a-z0-9.-]+\.mzstatic\.com\//.test(m.icon) ? m.icon : '/icon-192.png';
   event.waitUntil(self.registration.showNotification(m.title || 'Abyssol', {
     body: m.body || '', tag: m.tag || undefined, renotify: !!m.tag,
-    icon: '/icon-192.png', badge: '/badge-96.png', data: { url }, timestamp: Date.now(),
+    icon, badge: '/badge-96.png', data: { url }, timestamp: Date.now(),
   }));
 });
 

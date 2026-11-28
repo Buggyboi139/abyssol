@@ -125,7 +125,7 @@ export async function run(ctx) {
   const facts = [
     { key: 'listing.ios', value: {
       store: 'App Store', checked_at: new Date(ctx.now).toISOString(), rating, rating_count: count, by_storefront: by, storefronts: fronts,
-      version: onSaleVersion, version_released: app.currentVersionReleaseDate || null, released: app.releaseDate || null,
+      version: onSaleVersion, icon: app.artworkUrl512 || app.artworkUrl100 || null, version_released: app.currentVersionReleaseDate || null, released: app.releaseDate || null,
       pending: pending.map(({ version, label, release, created }) => ({ version, label, release, created })),
       reviews_total: reviewsTotal, reviews: reviews || null, connected: versions !== null || reviews !== null,
     } },

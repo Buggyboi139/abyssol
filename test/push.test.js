@@ -115,7 +115,7 @@ test('each rise is told once, a fall and a first sight are noted without a word,
   let c = await rpc(pg, 'dashboard_push_changes');
   expect(c.map((x) => [x.kind, x.platform || x.source, x.delta ?? x.failing])).toEqual([['players', 'ios', 2], ['sync', 'google', true]]);
   expect(messages(c)).toEqual([
-    { game_slug: 'pearl-tide', kind: 'players', title: 'Pearl Tide: 2 new players', body: 'First opened the game on iOS.', url: '/#/game/pearl-tide', tag: 'players-pearl-tide' },
+    { game_slug: 'pearl-tide', kind: 'players', title: 'Pearl Tide: 2 new players', body: '2 iOS · 12 all time', url: '/#/game/pearl-tide', tag: 'players-pearl-tide' },
     { game_slug: 'pearl-tide', kind: 'sync', title: 'Pearl Tide: Google Play stopped syncing', body: 'Play said 403', url: '/#/game/pearl-tide', tag: 'sync-pearl-tide' },
   ]);
   await pg.query(`insert into sync_runs (source, game_slug, status, message) values ('google', 'pearl-tide', 'error', 'Play said 403')`);
@@ -125,8 +125,8 @@ test('each rise is told once, a fall and a first sight are noted without a word,
   await pg.query(`insert into sync_runs (source, game_slug, status, message) values ('google', 'pearl-tide', 'skipped', 'not live')`);
   c = await rpc(pg, 'dashboard_push_changes');
   expect(messages(c).map((m) => `${m.title} | ${m.body}`)).toEqual([
-    'Pearl Tide: 2 new players | First opened the game (1 iOS, 1 Android).',
-    'Pearl Tide: 8 new downloads | App Store reported them on iOS.',
+    'Pearl Tide: 2 new players | 1 iOS, 1 Android · 20 all time',
+    'Pearl Tide: 8 new App Store downloads | reported through Wed, Nov 25 · 43 all time',
   ]);
   await pg.query(`insert into sync_runs (source, game_slug, status, message) values ('google', 'pearl-tide', 'ok', '12 rows')`);
   expect(messages(await rpc(pg, 'dashboard_push_changes')).map((m) => m.title)).toEqual(['Pearl Tide: Google Play syncing again']);
@@ -146,7 +146,7 @@ test('a written review is told with its stars and words, a rating with the new a
   await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating_count', 33);
   await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating', 4.58);
   await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'reviews_total', 5);
-  expect(messages(await rpc(pg, 'dashboard_push_changes')).map((m) => `${m.title} | ${m.body}`)).toEqual(['Pearl Tide: 2 new ratings on the App Store | Average 4.58 ★.']);
+  expect(messages(await rpc(pg, 'dashboard_push_changes')).map((m) => `${m.title} | ${m.body}`)).toEqual(['Pearl Tide: 2 new ratings on the App Store | Average 4.58 ★ from 33 ratings']);
   // A move in the average alone says nothing.
   await metric('pearl-tide', 'listing', 'ios', '2026-11-28', 'rating', 4.59);
   expect(messages(await rpc(pg, 'dashboard_push_changes'))).toEqual([]);
@@ -166,7 +166,7 @@ test('a sale reaches the phone from the webhook within the request, named, and o
   expect(await r.json()).toEqual({ ok: true, counted: true });
   expect(pushed.map((p) => p.url).sort()).toEqual([`${PUSH}/send/gone`, `${PUSH}/send/sales-phone`]);
   const got = wants.read(pushed.find((p) => p.url.endsWith('sales-phone')).body);
-  expect(got).toEqual({ title: 'Pearl Tide: a sale, $4.99', body: 'A purchase · pack.nixie on Android.', url: '/#/game/pearl-tide', tag: 'sales-pearl-tide' });
+  expect(got).toEqual({ title: 'Pearl Tide: a sale, $4.99', body: 'pack.nixie on Android · 1 sale today, $4.99 · $4.99 all time', url: '/#/game/pearl-tide', tag: 'sales-pearl-tide' });
   expect(pushed[0].headers.urgency).toBe('high');
   expect(await rpc(pg, 'dashboard_push_device', { p_endpoint: gone.sub.endpoint })).toBeNull();
   expect((await rpc(pg, 'dashboard_push_recent', {}))[0]).toMatchObject({ kind: 'sales', title: 'Pearl Tide: a sale, $4.99', sent: 1 });

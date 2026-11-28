@@ -56,11 +56,13 @@ export async function sync({ what = 'all', games = loadGames(), zone = loadZone(
       if (!platforms.length) res = { status: 'skipped', message: `No live platform (${platformSummary(game)})` };
       else {
         const span = days ?? (GROUPS.daily.includes(name) ? 10 : 3);
-        try { res = await SOURCES[name].run({ game, env, fetchImpl, days: span, platforms, today, now, zone, cache, queryGameDb, createReportRequest, pause }); }
+        const fact = (key) => store.fact(game.slug, key);
+        try { res = await SOURCES[name].run({ game, env, fetchImpl, days: span, platforms, today, now, zone, cache, queryGameDb, createReportRequest, pause, fact }); }
         catch (e) { res = { status: 'error', message: e.message }; }
       }
       let wrote = 0;
-      if (res.status === 'ok') {
+      // A source may report a problem and still have rows worth keeping (write: the listing's ranks when a rating read was bad).
+      if (res.status === 'ok' || res.write) {
         try {
           wrote = await store.writeMetrics(res.daily || [], res.hourly || []);
           if (res.facts?.length) await store.writeFacts(res.facts.map((f) => ({ game_slug: game.slug, key: f.key, value: f.value })));

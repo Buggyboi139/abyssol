@@ -42,6 +42,12 @@ export class Store {
     return this.rpc('dashboard_upsert_facts', { p_facts: facts });
   }
 
+  /** The value kept under a game's fact key, or null (also in a dry run with no database). */
+  async fact(game, key) {
+    if (!this.url || !this.key) return null;
+    return this.rpc('dashboard_fact', { p_slug: game, p_key: key });
+  }
+
   async logRuns(runs) {
     this.kept.runs.push(...runs);
     if (this.dryRun || !runs.length) return runs.length;

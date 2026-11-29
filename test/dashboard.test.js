@@ -529,6 +529,54 @@ test('Google\'s peer percentiles sit on the Android view alone, with the rows on
   expect(row(waiting, 'downloads_month').note).toContain('has not posted a day since launch yet: 10 real-time installs from RevenueCat');
 });
 
+test('where Play Console has no figure for the game, the Android rows are worked out from PostHog, RevenueCat and Google', () => {
+  const now = Date.parse('2026-11-25T20:00:00Z'), { from, to } = rangeDates('30d', now);
+  const live = { status: 'live', launched: addDays(to, -6) };
+  const game = { slug: 'g', display_name: 'G', status: 'live', config: { genre: 'simulation', platforms: { ios: live, android: live } } };
+  const after = dates(addDays(to, -6), addDays(to, -2)), sale = after[2];
+  const q = { p25: 0.001, p50: 0.01, p75: 0.1 };
+  const google = { platform: 'android', read_at: '2026-11-24', group: 'Simulation',
+    ...Object.fromEntries(['arpdau', 'arpmau', 'purchases_per_dau', 'purchases_per_mau', 'daily_buyer_ratio', 'buyer_ratio', 'user_loss'].map((k) => [k, q])),
+    purchases_per_daily_buyer: { p25: 1.3, p50: 1.5, p75: 1.8 }, purchases_per_monthly_buyer: { p25: 1.4, p50: 2, p75: 3.1 },
+    purchase_value_daily: { p25: 3, p50: 5.4, p75: 8.5 }, purchase_value: { p25: 3.2, p50: 5.4, p75: 8.4, ours: 1.06, ours_days: 'Nov 27, the one purchase' } };
+  const on = (v) => after.map((d) => [d, d === sale ? v : 0]);
+  const series = { 'posthog.dau': after.map((d) => [d, 20]), 'revenuecat.revenue': on(4.98), 'revenuecat.transactions': on(2), 'revenuecat.buyers': on(1),
+    'google.active_installs': after.map((d) => [d, 10]), 'google.uninstalls': after.map((d) => [d, d === sale ? 1 : 0]) };
+  const view = (s, life, payers) => buildGame({ game, platform: 'android', from, to, prev: {}, hourly: {}, cohorts: [], sync: [], series: s, life: { 'google.installs': after.map((d) => [d, 3]), ...life },
+    totals: { 'google.installs': { sum: 15, avg: 3, last: 3, n: 5 }, 'revenuecat.revenue': { sum: 0, avg: 0, last: 0, n: 5 } },
+    facts: { 'manual.google_peers': { value: google, at: now }, 'posthog.players': { value: { ranges: { '30d': { android: 50 } } }, at: now },
+      'revenuecat.live': { value: { android: { payers_by_range: { '30d': payers }, unique_payers: payers, customers: 50 } }, at: now } } }, { range: '30d', now });
+  const row = (g, id) => g.extras.benchmarks.rows.find((r) => r.id === id);
+  const g = view(series, { 'revenuecat.revenue': on(4.98), 'revenuecat.transactions': on(2) }, 1);
+
+  // Daily rows: over the 5 days PostHog counted 100 player-days.
+  expect(row(g, 'arpdau').value).toBeCloseTo(0.0498, 6);
+  expect(row(g, 'arpdau').how).toBe('$4.98 ÷ 100 player-days, the 5 days PostHog counted players, last 30 days · RevenueCat, PostHog');
+  expect(row(g, 'purchases_per_dau').value).toBeCloseTo(0.02, 6);
+  expect(row(g, 'daily_buyer_ratio').value).toBeCloseTo(0.01, 6);
+  expect(row(g, 'purchases_per_daily_buyer')).toMatchObject({ value: 2, short: 'Top 25%' });
+  expect(row(g, 'purchase_value_daily').value).toBeCloseTo(2.49, 6);
+  // Monthly rows: the last 30 days, 50 different players.
+  expect(row(g, 'arpmau').value).toBeCloseTo(0.0996, 6);
+  expect(row(g, 'purchases_per_mau').value).toBeCloseTo(0.04, 6);
+  expect(row(g, 'buyer_ratio')).toMatchObject({ value: 0.02, how: '1 player who bought ÷ 50 who played, the last 30 days · RevenueCat, PostHog', note: `PostHog has counted players only since ${after[0]}. Fewer than 100 players: read it loosely.` });
+  expect(row(g, 'purchases_per_monthly_buyer').value).toBe(2);
+  // Players lost: 1 uninstall over 50 active-device days, less is better.
+  expect(row(g, 'user_loss')).toMatchObject({ value: 0.02, short: '50th–75th', tone: 'flat' });
+  expect(row(g, 'user_loss').how).toContain('1 uninstalls ÷ 50 active-device days, 5 days from');
+  // Play's own figure, where it has one, stands.
+  expect(row(g, 'purchase_value')).toMatchObject({ value: 1.06, how: "Play Console's own figure for the game, Nov 27, the one purchase, read 2026-11-24" });
+
+  // No purchases: the per-player rows read zero, the per-buyer and per-purchase rows say why they are empty.
+  const zero = { ...series, 'revenuecat.revenue': on(0), 'revenuecat.transactions': on(0), 'revenuecat.buyers': on(0) };
+  const none = view(zero, { 'revenuecat.revenue': on(0), 'revenuecat.transactions': on(0) }, 0);
+  expect(row(none, 'arpdau')).toMatchObject({ value: 0, short: 'Bottom 25%' });
+  expect(row(none, 'buyer_ratio').value).toBe(0);
+  expect(row(none, 'purchases_per_daily_buyer')).toMatchObject({ value: null, need: 'No purchases in this range' });
+  expect(row(none, 'purchases_per_monthly_buyer')).toMatchObject({ value: null, need: 'No purchases in the last 30 days' });
+  expect(row(none, 'purchase_value_daily').need).toBe('No purchases in this range');
+});
+
 test('the overview adds the games up and takes bad parameters as the defaults', async () => {
   const o = await (await call('/api/overview?range=nonsense', { headers: { cookie } })).json();
   expect(o.range).toBe('30d');

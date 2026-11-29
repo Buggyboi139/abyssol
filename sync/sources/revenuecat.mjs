@@ -8,7 +8,7 @@
 //     a release or is newer than the one on sale, with a sandbox purchase, or
 //     named in <PREFIX>_REVENUECAT_EXCLUDE (customer or purchase ids, comma separated)
 //   - sales are production purchases by the customers left
-// Daily: new_customers (exact), active_customers and returning_customers (who
+// Daily: new_customers (exact), buyers (different customers who bought), active_customers and returning_customers (who
 // was last seen that day, kept at its highest: exact for today), revenue,
 // transactions, proceeds, both by product, and active_customers_chart
 // (RevenueCat's own UTC count, for the days before this pull began).
@@ -129,7 +129,7 @@ export async function run(ctx) {
   const each = (p, fn) => { fn(p); fn('all'); };
   // Today is still being counted: its rows only ever go up (a sale the webhook reported is kept).
   const mode = (d) => (d === today ? 'max' : undefined);
-  for (const d of dates) for (const p of [...platforms, 'all']) for (const k of ['new_customers', 'revenue', 'transactions', 'proceeds']) rows.add(p, d, k, 0, mode(d));
+  for (const d of dates) for (const p of [...platforms, 'all']) for (const k of ['new_customers', 'revenue', 'transactions', 'proceeds', 'buyers']) rows.add(p, d, k, 0, mode(d));
   // Conversion rows are worked out whole each run, so they are set, never kept at their highest.
   for (const d of convDates) for (const p of [...platforms, 'all']) for (const k of ['conv_cohort_size', 'new_paying_customers']) rows.add(p, d, k, 0);
   for (const c of players) {
@@ -147,8 +147,11 @@ export async function run(ctx) {
     }
   }
   for (const d of [today, yesterday]) for (const p of [...platforms, 'all']) for (const k of ['active_customers', 'returning_customers']) rows.add(p, d, k, 0, 'max');
+  // Buyers: how many different customers bought on each day (a buyer-day each), for the daily buyer rate.
+  const boughtOn = new Set();
   for (const b of buys) {
     const d = dayIn(b.at, zone); if (!inWindow.has(d)) continue;
+    if (!boughtOn.has(`${b.c.id}|${d}`)) { boughtOn.add(`${b.c.id}|${d}`); each(b.p, (p) => rows.add(p, d, 'buyers', 1, mode(d))); }
     const id = keyPart(productOf?.get(b.product) || b.product);
     each(b.p, (p) => {
       rows.add(p, d, 'revenue', b.gross, mode(d)); rows.add(p, d, 'transactions', b.n, mode(d)); rows.add(p, d, 'proceeds', b.proceeds, mode(d));

@@ -575,6 +575,9 @@ test('where Play Console has no figure for the game, the Android rows are worked
   expect(row(none, 'purchases_per_daily_buyer')).toMatchObject({ value: null, need: 'No purchases in this range' });
   expect(row(none, 'purchases_per_monthly_buyer')).toMatchObject({ value: null, need: 'No purchases in the last 30 days' });
   expect(row(none, 'purchase_value_daily').need).toBe('No purchases in this range');
+  // Google's counts that stop before launch leave players lost waiting for them, and say so.
+  const early = view({ ...series, 'google.active_installs': [[addDays(to, -9), 10]], 'google.uninstalls': [[addDays(to, -9), 1]] }, {}, 0);
+  expect(row(early, 'user_loss')).toMatchObject({ value: null, need: `Google Play has posted no day since launch on ${after[0]} yet` });
 });
 
 test('the overview adds the games up and takes bad parameters as the defaults', async () => {

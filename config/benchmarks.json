@@ -147,6 +147,123 @@
       "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
     }
   },
+  "page_to_download_new": {
+    "label": "Store listing to install, new users",
+    "what": "New users who installed after opening the store listing",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: installs by users who never had the app over store listing visitors who never had it, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "install_ctr": {
+    "label": "Install button taps",
+    "what": "Store listing visitors who installed, not counting anyone who has the game on another device",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: store listing visitors who installed over all store listing visitors, leaving out those with the app on another device, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "playtime_per_device": {
+    "label": "Play time a device",
+    "what": "How long the game is open on a device that opens it that day",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: time in the app per daily active device, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "returning_dau": {
+    "label": "Returning share of daily players",
+    "what": "Of a day's players, the share who had played before in the last 28 days",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: daily active users who were active before in the last 28 days over daily active users, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "monthly_returning": {
+    "label": "Monthly returning players",
+    "what": "Of the month's players, the share who also played the month before",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: the monthly returning user rate, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "daily_buyer_ratio": {
+    "label": "Daily buyers",
+    "what": "The share of a day's players who bought something that day",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: buyers over daily active users, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "arpdau": {
+    "label": "Revenue per daily player",
+    "what": "Revenue a day over that day's players",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: gross revenue over daily active users, in US dollars, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "arpmau": {
+    "label": "Revenue per monthly player",
+    "what": "Revenue over 28 days over the month's players",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: gross revenue in the last 28 days over monthly active users, in US dollars, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "purchases_per_dau": {
+    "label": "Purchases per daily player",
+    "what": "Purchases a day over that day's players",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: purchases over daily active users, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "purchases_per_mau": {
+    "label": "Purchases per monthly player",
+    "what": "Purchases over 28 days over the month's players",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: purchases in the last 28 days over monthly active users, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "purchases_per_daily_buyer": {
+    "label": "Purchases per daily buyer",
+    "what": "How many purchases a player who buys makes that day",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: purchases over daily buyers, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "purchases_per_monthly_buyer": {
+    "label": "Purchases per monthly buyer",
+    "what": "How many purchases a player who buys makes in 28 days",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: purchases in the last 28 days over monthly buyers, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
+  "purchase_value_daily": {
+    "label": "Revenue per purchase, daily",
+    "what": "What one purchase brings in, on average over a day",
+    "android": {
+      "peers_where": "Google's own figures for the apps in the game's Play Console peer group, marketed or not: revenue over purchases a day, in US dollars, each day, the 25th, 50th and 75th percentile, averaged over the days read.",
+      "peers_source": "Google Play Console, Compare to peers",
+      "peers_url": "https://support.google.com/googleplay/android-developer/answer/9859173"
+    }
+  },
   "revenue_month": {
     "label": "Revenue, first month",
     "what": "What players spent in a game's first month",

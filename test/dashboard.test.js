@@ -444,15 +444,13 @@ test('each platform\'s view takes its own averages, and iOS-only facts stay off 
   // Day 1's top quarter is published per platform; the median is both together, so it stays the same.
   expect(row(all, 'd1')).toMatchObject({ average: 0.22, high: 0.3, source: 'GameAnalytics, 2026 benchmarks' });
   expect(row(ios, 'd1')).toMatchObject({ average: 0.22, high: 0.32, source: 'GameAnalytics, 2025 and 2026 benchmarks' });
-  expect(row(android, 'd1')).toMatchObject({ average: 0.22, high: 0.26, source: 'GameAnalytics, 2025 and 2026 benchmarks' });
-  expect(row(android, 'd1').where).toContain('Android games alone');
-  // Paying players: indie iOS games on iOS, RevenueCat's Android median on Android.
+  // Android shows Play's own peer rows alone: no day-N retention, session length or paying players there.
+  for (const id of ['d1', 'd7', 'd30', 'session_length', 'paying_players']) expect(row(android, id)).toBeUndefined();
   expect(row(ios, 'paying_players')).toMatchObject({ average: 0.01, low: 0.007, high: 0.019 });
-  expect(row(android, 'paying_players')).toMatchObject({ average: 0.009, low: null, high: null, source: 'RevenueCat, State of Subscription Apps 2026' });
   // The hand-read GameAnalytics figures and Apple's peers are iOS: never Android's numbers or averages.
   expect(row(ios, 'd1').value).toBeCloseTo(0.22); expect(row(ios, 'session_length').value).toBe(600);
   expect(row(ios, 'proceeds_per_payer')).toMatchObject({ average: 8, percentiles: true });
-  expect(row(android, 'd1')).toMatchObject({ value: null, need: 'Needs PostHog' }); expect(row(android, 'session_length').value).toBeNull();
+  expect(row(android, 'd1')).toBeUndefined(); expect(row(android, 'session_length')).toBeUndefined();
   expect(row(android, 'proceeds_per_payer')).toBeUndefined(); expect(row(android, 'store_conversion')).toBeUndefined();
   expect(android.charts.retention.points).toBeUndefined(); expect(ios.charts.retention.source).toBe('GameAnalytics, read 2026-01-02');
 });
@@ -482,7 +480,7 @@ test('Apple\'s peers set iOS day 1 and day 7 beside their percentiles, each with
   expect(row(ios, 'proceeds_per_payer')).toMatchObject({ average: 9.31, source: 'Apple App Store Connect peer benchmarks, Simulation, freemium, week of Nov 2–8 2026 (read 2026-11-29)' });
   // Apple's retention is iOS players alone: the all-platforms and Android views keep GameAnalytics'.
   expect(row(all, 'd1')).toMatchObject({ percentiles: false, average: 0.22, source: 'GameAnalytics, 2026 benchmarks' });
-  expect(row(android, 'd1')).toMatchObject({ percentiles: false, average: 0.22 }); expect(row(android, 'd7')).toMatchObject({ percentiles: false, average: 0.04 });
+  expect(row(android, 'd1')).toBeUndefined(); expect(row(android, 'd7')).toBeUndefined();
 });
 
 test('Google\'s peer percentiles sit on the Android view alone, with the rows only Google measures', () => {
@@ -494,7 +492,9 @@ test('Google\'s peer percentiles sit on the Android view alone, with the rows on
   const google = { platform: 'android', read_at: '2026-11-24', days: 'Nov 12 to 21, 2026', group: 'Simulation',
     page_to_download: { p25: 0.13, p50: 0.22, p75: 0.32 }, playtime: { p25: 467, p50: 739, p75: 1368 },
     dau_mau: { p25: 0.06, p50: 0.076, p75: 0.108, ours: 0.2, ours_days: '3 days since launch' }, user_loss: { p25: 0.012, p50: 0.022, p75: 0.04, ours: 0.01 },
-    buyer_ratio: { p25: 0.0018, p50: 0.0072, p75: 0.026 }, purchase_value: { p25: 3.24, p50: 5.36, p75: 8.26 } };
+    buyer_ratio: { p25: 0.0018, p50: 0.0072, p75: 0.026 }, purchase_value: { p25: 3.24, p50: 5.36, p75: 8.26 },
+    install_ctr: { p25: 0.2, p50: 0.345, p75: 0.487, ours: 0.31, ours_days: 'Nov 18–27' }, arpdau: { p25: 0.0027, p50: 0.0158, p75: 0.0776 },
+    purchases_per_monthly_buyer: { p25: 1.38, p50: 2.03, p75: 3.12 } };
   const life = { 'google.installs': after.map((d) => [d, 3]), 'apple.an_downloads': after.map((d) => [d, 3]) };
   const view = (platform, facts) => buildGame({ game, platform, from, to, prev: {}, hourly: {}, cohorts: [], sync: [], series, life,
     totals: { 'google.installs': { sum: 15, avg: 3, last: 3, n: 5 }, 'apple.an_downloads': { sum: 15, avg: 3, last: 3, n: 5 } }, facts }, { range: '30d', now });
@@ -510,7 +510,12 @@ test('Google\'s peer percentiles sit on the Android view alone, with the rows on
   // Rows only Google measures: the game's figure as Play Console gives it, or what it waits for.
   expect(row(android, 'dau_mau')).toMatchObject({ value: 0.2, short: 'Top 25%', tone: 'good', how: "Play Console's own figure for the game, 3 days since launch, read 2026-11-24" });
   expect(row(android, 'user_loss')).toMatchObject({ value: 0.01, short: 'Lowest 25%', tone: 'good' });
-  expect(row(android, 'playtime')).toMatchObject({ value: null, average: 739, need: 'Comes with the next Play Console read after launch' });
+  expect(row(android, 'playtime')).toMatchObject({ value: null, average: 739, need: 'Play Console shows no figure for the game yet' });
+  // Every Compare to peers metric read goes on the Android view, in its group and format; one not read stays off.
+  expect(row(android, 'install_ctr')).toMatchObject({ group: 'Getting found', value: 0.31, short: '25th–50th', label: 'Install button taps' });
+  expect(row(android, 'arpdau')).toMatchObject({ group: 'Paying', format: 'usd', average: 0.0158 });
+  expect(row(android, 'purchases_per_monthly_buyer')).toMatchObject({ format: 'ratio', average: 2.03 });
+  expect(row(android, 'arpmau')).toBeUndefined();
   expect(row(android, 'buyer_ratio').group).toBe('Paying'); expect(row(android, 'purchase_value').format).toBe('usd');
   for (const id of ['dau_mau', 'user_loss', 'buyer_ratio', 'purchase_value']) { expect(row(ios, id)).toBeUndefined(); expect(row(bare, id)).toBeUndefined(); }
   // Unmarketed Google Play launches for the first month's installs.

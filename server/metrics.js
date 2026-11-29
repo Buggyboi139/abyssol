@@ -638,7 +638,10 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     // Returning players: day N retention from cohorts (PostHog's, else the hand-read ones). Nothing stands in for
     // them: the share of a day's players who had played before is a different, far higher number.
     const R = bench.retention, thin = (size) => (size < 100 ? 'Fewer than 100 players: read it loosely.' : null);
-    for (const N of [1, 7, 30]) {
+    // Android shows Play's own peer figures alone: day-N retention, session length and paying players have no
+    // Play Console peer figure, so they stay on the iOS and all-platforms views.
+    const playOnly = platform === 'android';
+    for (const N of playOnly ? [] : [1, 7, 30]) {
       const k = kept(N), m = manual?.retention?.[`d${N}`], ios = { peers: platform === 'ios' };
       const b = { what: R.what, where: R.where, source: R.source, url: R.url, peers_where: R.peers_where, peers_source: R.peers_source, peers_url: R.peers_url, ...forP(R[`d${N}`]) };
       if (k) add('Playing', `d${N}`, b, { ...ios, value: k.rate, how: `${int(k.back)} of ${int(k.size)} new players came back on day ${N} · PostHog`, note: thin(k.size) });
@@ -646,22 +649,28 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
       else add('Playing', `d${N}`, b, { ...ios, need: manual ? `No players ${N} days old yet` : syncBy.posthog?.state === 'ok' ? `No players ${N} ${N === 1 ? 'day' : 'days'} old yet` : 'Needs PostHog' });
     }
     const S = manual?.session, ph = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
-    if (ph?.sessions > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: ph.avg_secs, how: `The average of ${int(ph.sessions)} sessions, ${span}; the median is ${(ph.median_secs / 60).toFixed(1)} min · PostHog`, note: ph.sessions < 100 ? 'Fewer than 100 sessions: read it loosely.' : null });
+    if (playOnly) { /* Play's play time a day stands for it below. */ }
+    else if (ph?.sessions > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: ph.avg_secs, how: `The average of ${int(ph.sessions)} sessions, ${span}; the median is ${(ph.median_secs / 60).toFixed(1)} min · PostHog`, note: ph.sessions < 100 ? 'Fewer than 100 sessions: read it loosely.' : null });
     else if (S?.secs > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: S.secs, how: `${int(S.sessions)} sessions · ${readOn}`, note: S.note || null });
     else { const secs = rate(sums('apple.session_seconds'), sums('apple.sessions')); add('Playing', 'session_length', bench.session_length, { format: 'mins', value: secs, how: `${int(sums('apple.sessions') || 0)} sessions from players who share usage with Apple, ${span}`, need: 'Needs session lengths' }); }
-    if (S?.per_player_day_secs > 0) add('Playing', 'playtime', bench.playtime, { format: 'mins', value: S.per_player_day_secs, how: `${int(S.player_days)} days of play, ${(S.sessions / S.player_days).toFixed(1)} sessions each · ${readOn}`, note: S.note || null });
+    if (!playOnly && S?.per_player_day_secs > 0) add('Playing', 'playtime', bench.playtime, { format: 'mins', value: S.per_player_day_secs, how: `${int(S.player_days)} days of play, ${(S.sessions / S.player_days).toFixed(1)} sessions each · ${readOn}`, note: S.note || null });
     // Rows only Google measures, the game's figure and its peers read from Play Console together, so both share one
     // definition. The game's own counts only days since launch (closed-test players before it would count otherwise).
     const fromGoogle = (group, id, format) => {
       const q = peers?.[id]; if (platform !== 'android' || q?.p50 == null || rows.some((r) => r.id === id)) return;
-      add(group, id, bench[id], { format, value: q.ours ?? null, how: `Play Console's own figure for the game, ${q.ours_days || 'since launch'}, read ${peers.read_at}`, need: 'Comes with the next Play Console read after launch' });
+      add(group, id, bench[id], { format, value: q.ours ?? null, how: `Play Console's own figure for the game, ${q.ours_days || 'since launch'}, read ${peers.read_at}`, need: 'Play Console shows no figure for the game yet' });
     };
+    fromGoogle('Getting found', 'page_to_download_new', 'pct');
+    fromGoogle('Getting found', 'install_ctr', 'pct');
     fromGoogle('Playing', 'playtime', 'mins');
+    fromGoogle('Playing', 'playtime_per_device', 'mins');
     fromGoogle('Playing', 'dau_mau', 'pct');
+    fromGoogle('Playing', 'returning_dau', 'pct');
+    fromGoogle('Playing', 'monthly_returning', 'pct');
     fromGoogle('Playing', 'user_loss', 'pct');
 
     // Paying.
-    add('Paying', 'paying_players', bench.paying_players, conv?.young
+    if (!playOnly) add('Paying', 'paying_players', bench.paying_players, conv?.young
       ? { value: conv.rate, how: `${int(conv.paying)} of ${int(conv.size)} players, all time · RevenueCat`, note: 'No player has had 7 days yet, so every player counts. Once some have, only they do.' }
       : conv ? { value: conv.rate, how: `${int(conv.paying)} of the ${int(conv.size)} players whose seventh day fell in the ${span} bought within their 7 days · RevenueCat`, note: 'A player who has not had 7 days yet is left out: they may still buy.' }
         : { need: rcLive || rcCohorts.size ? 'No players 7 days old in this range' : 'Needs RevenueCat' });
@@ -674,7 +683,15 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
       note: 'Every player who bought in the range counts once, however often they bought and whenever they first played.',
       need: payers === 0 && !(proceeds > 0) ? 'No paying players in this range' : proceeds != null ? 'Comes with the next RevenueCat sync' : 'Needs RevenueCat',
     });
+    fromGoogle('Paying', 'daily_buyer_ratio', 'pct');
     fromGoogle('Paying', 'buyer_ratio', 'pct');
+    fromGoogle('Paying', 'arpdau', 'usd');
+    fromGoogle('Paying', 'arpmau', 'usd');
+    fromGoogle('Paying', 'purchases_per_dau', 'ratio');
+    fromGoogle('Paying', 'purchases_per_mau', 'ratio');
+    fromGoogle('Paying', 'purchases_per_daily_buyer', 'ratio');
+    fromGoogle('Paying', 'purchases_per_monthly_buyer', 'ratio');
+    fromGoogle('Paying', 'purchase_value_daily', 'usd');
     fromGoogle('Paying', 'purchase_value', 'usd');
     const lifeRev = raw.life?.['revenuecat.revenue'], start = downloads?.launched;
     if (lifeRev && start) {

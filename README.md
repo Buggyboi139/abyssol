@@ -450,16 +450,41 @@ Console's own figure for the game, averaged over the days since launch only
 { "platform": "android", "read_at": "YYYY-MM-DD", "days": "the days read", "group": "Simulation",
   "page_to_download": { "p25": 0, "p50": 0, "p75": 0 },
   "playtime": { "p25": 0, "p50": 0, "p75": 0, "ours": 0, "ours_days": "..." },
-  "dau_mau": { "p25": 0, "p50": 0, "p75": 0 }, "user_loss": { "p25": 0, "p50": 0, "p75": 0 },
-  "buyer_ratio": { "p25": 0, "p50": 0, "p75": 0 }, "purchase_value": { "p25": 0, "p50": 0, "p75": 0 } }
+  "...": "one entry like these for each metric below that Play shows",
+  "not_shown": ["metrics Play showed no peer figures for"],
+  "history": [{ "read_at": "...", "...": "the read before" }] }
 ```
 
-Their metrics, in Compare to peers: Legacy Store listing performance, Store
-listing conversion rate, All users (`page_to_download`: installs over visitors,
-the same count the store performance export gives); Engagement, Average App
-Usage Time Per DAU (`playtime`) and DAU/MAU (`dau_mau`); Users, User loss rate
-(`user_loss`); Monetization, Monthly buyer ratio (`buyer_ratio`) and Monthly
-average revenue per purchase (`purchase_value`).
+When reading again, move the current read into `history`. Each metric in
+Compare to peers, and its key:
+
+| Category | Metric | Key | Format |
+|---|---|---|---|
+| Legacy Store listing performance | Store listing conversion rate, All users | `page_to_download` | % |
+| Legacy Store listing performance | Store listing conversion rate, New users | `page_to_download_new` | % |
+| Store listing performance | Install click-through rate | `install_ctr` | % |
+| Engagement | Average App Usage Time Per DAU | `playtime` | seconds |
+| Engagement | Average App Usage Time Per DAD | `playtime_per_device` | seconds |
+| Engagement | DAU/MAU | `dau_mau` | % |
+| Engagement | Returning users | `returning_dau` | % |
+| Engagement | Monthly returning user rate | `monthly_returning` | % |
+| Users | User loss rate | `user_loss` | % |
+| Monetization | Daily buyer ratio | `daily_buyer_ratio` | % |
+| Monetization | Monthly buyer ratio | `buyer_ratio` | % |
+| Monetization | Average revenue per daily active user | `arpdau` | USD |
+| Monetization | Average revenue per monthly active user | `arpmau` | USD |
+| Monetization | Purchases per daily active user | `purchases_per_dau` | number |
+| Monetization | Purchases per monthly active user | `purchases_per_mau` | number |
+| Monetization | Purchases per daily buyer | `purchases_per_daily_buyer` | number |
+| Monetization | Purchases per monthly buyer | `purchases_per_monthly_buyer` | number |
+| Monetization | Daily average revenue per purchase | `purchase_value_daily` | USD |
+| Monetization | Monthly average revenue per purchase | `purchase_value` | USD |
+
+Audience growth rate, User loss change, DAU growth rate and MAU growth rate
+showed no peer figures on 2026-11-29 and have no row. The Android view shows
+these rows alone, with the game's own downloads and first-month revenue: day-N
+retention, session length and paying players have no Play peer figure, so they
+stay on the iOS and all-platforms views.
 
 | KPI | Rule |
 |---|---|

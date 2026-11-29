@@ -1,5 +1,5 @@
 // PostHog Query API (HogQL): daily and weekly active users, sessions, new
-// users, session length, day 1 to day 30 retention, the first-steps and store funnels, unclean
+// users, session length, play time a day (play_secs), day 1 to day 30 retention, the first-steps and store funnels, unclean
 // exits, errors, load times, where the graphics level settled, the last 48
 // hours by the hour, and what the last day's players did, told in a few lines
 // each. A day is a day in the reporting time zone (config/games.json,
@@ -72,6 +72,16 @@ export async function run(ctx) {
       put(x.platform, d, 'dau', x.users); put(x.platform, d, 'sessions', Math.max(+x.sessions || 0, +x.loads || 0, +x.opens || 0));
       put(x.platform, d, 'loads', x.loads); put(x.platform, d, 'load_secs', x.load_secs); put(x.platform, d, 'context_lost', x.lost); put(x.platform, d, 'gfx_lite', x.lite);
     }
+  });
+
+  // Play time: each PostHog session ($session_id) from its first event to its last, added up on the day it began
+  // (play_secs). Over the day's dau it is Google Play's average app usage time per daily active user.
+  await step('play_time', async () => {
+    const PF = `multiIf(${P} like 'ios%' or ${P} like 'iphone%' or ${P} like 'ipad%', 'ios', ${P} like 'android%', 'android', 'other')`;
+    // A day before the window, so a session that began just before it is whole and left out, not cut short.
+    const r = await hogql(`select toDate(toTimeZone(start, '${zone}')) as day, platform, sum(secs) as secs from (select toString(properties.$session_id) as sid, any(${PF}) as platform, dateDiff('second', min(timestamp), max(timestamp)) as secs, min(timestamp) as start from events where ${span(addDays(from, -1), end)} and toString(properties.$session_id) != '' group by sid having start >= ${at(dayStart(from, zone))}) group by day, platform limit 50000`);
+    zero(['play_secs']);
+    for (const x of r) put(x.platform, day(x.day), 'play_secs', x.secs);
   });
 
   // Weekly active users: everyone seen in the seven days ending on each day.

@@ -486,19 +486,27 @@ these rows alone, with the game's own downloads and first-month revenue: day-N
 retention, session length and paying players have no Play peer figure, so they
 stay on the iOS and all-platforms views.
 
-Where Play Console gives no figure for the game (`ours`), the dashboard works
-one out the same way from what it syncs, and says how in the row:
+Play Console's own figure for the game (`ours`) takes in the closed test before
+launch, so the Android view works out its own from what it syncs, counted from
+the launch day in `config/games.json`, and says how in each row. Play's figure is
+shown only where there is no other (`page_to_download_new`, `install_ctr`).
+Monthly rows (`dau_mau`, `monthly_returning`, `buyer_ratio`, `arpmau`,
+`purchases_per_mau`, `purchases_per_monthly_buyer`) wait for 28 days since
+launch.
 
 | Key | Worked out as |
 |---|---|
+| `playtime`, `playtime_per_device` | PostHog's play time (`play_secs`: each session from its first event to its last, on the day it began) ÷ player-days. A PostHog player is one install, so the two are the same |
+| `returning_dau` | Player-days of players who had played on an earlier day (dau less new users) ÷ player-days |
 | `user_loss` | Google's uninstalls ÷ its active devices, summed over the days since launch |
-| `arpdau`, `purchases_per_dau`, `daily_buyer_ratio` | RevenueCat's revenue, purchases or buyer-days ÷ PostHog's player-days, over the days PostHog counted players |
-| `purchases_per_daily_buyer`, `purchase_value_daily` | RevenueCat's purchases ÷ buyer-days, or revenue ÷ purchases, over the same days |
+| `arpdau`, `purchases_per_dau`, `daily_buyer_ratio` | RevenueCat's revenue, purchases or buyer-days ÷ PostHog's player-days |
+| `purchases_per_daily_buyer`, `purchase_value_daily` | RevenueCat's purchases ÷ buyer-days, or revenue ÷ purchases |
+| `purchase_value` | RevenueCat's revenue ÷ purchases since launch |
 | `arpmau`, `purchases_per_mau`, `buyer_ratio` | RevenueCat's revenue, purchases or different buyers in the last 30 days ÷ PostHog's different players in them (`posthog.players`) |
 | `purchases_per_monthly_buyer` | Purchases in the last 30 days ÷ different buyers in them |
 
-`page_to_download_new`, `install_ctr`, the play times and the returning shares
-come from Play alone. Buyer-days are RevenueCat's daily `buyers` rows.
+The daily rows are over the days PostHog counted players. Buyer-days are
+RevenueCat's daily `buyers` rows.
 
 | KPI | Rule |
 |---|---|

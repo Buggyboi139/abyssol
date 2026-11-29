@@ -3,6 +3,9 @@
 const usd2 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const usd0 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 const whole = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+// Figures under ten cents, or under one (purchases per player), keep two significant digits: $0.016, 0.0031.
+const usdSmall = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumSignificantDigits: 2 });
+const small = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 2 });
 const one = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -14,7 +17,8 @@ const hourFmt = new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'nume
 export function fmt(v, format) {
   if (v == null || Number.isNaN(v)) return '—';
   switch (format) {
-    case 'usd': return Math.abs(v) >= 10000 ? usd0.format(v) : usd2.format(v);
+    case 'usd': return Math.abs(v) >= 10000 ? usd0.format(v) : v !== 0 && Math.abs(v) < 0.1 ? usdSmall.format(v) : usd2.format(v);
+    case 'ratio': return Math.abs(v) >= 1 ? v.toFixed(2) : small.format(v);
     case 'int': return whole.format(Math.round(v));
     case 'num': return Math.abs(v) < 100 ? one.format(v) : whole.format(v);
     case 'pct': { const p = v * 100; return `${p === 0 || Math.abs(p) >= 10 ? one.format(p) : p.toFixed(2)}%`; }

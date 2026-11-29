@@ -164,6 +164,10 @@ function posthog(u, body, today) {
     const ks = [...q.matchAll(/as n_(\w+)/g)].map((m) => m[1]), at = { ios: [40, 600, 300], android: [10, 420, 240], all: [50, 564, 280] };
     return out(['p', ...ks.flatMap((k) => [`n_${k}`, `avg_${k}`, `med_${k}`])], ['ios', 'android', 'all'].map((p) => [p, ...ks.flatMap((k) => { const [n, a, m] = at[p], x = { '7d': 1, '30d': 4, '90d': 12 }[k] || 1; return [n * x, a, m]; })]));
   }
+  if (q.includes('sum(secs) as secs')) {
+    // Play time a day: about seven minutes a session.
+    return out(['day', 'platform', 'secs'], dateRange(found[2], addDays(found[1], -1)).flatMap((d) => plats.map((p) => [d, p, Math.round(mockDay(game, p, d).sessions * 420)])));
+  }
   if (q.includes('uniq(distinct_id) as players')) {
     // Different players in the range: the window's new players and the last day's actives, each once.
     const n = (p) => dateRange(found[0], today).reduce((a, d) => a + mockDay(game, p, d).newUsers, 0) + mockDay(game, p, today).dau;

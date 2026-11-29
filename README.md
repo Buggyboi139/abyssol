@@ -392,7 +392,7 @@ where none does, the row says whose average it is.
 | Page to download | First downloads made from the page (those from **Get** in the search results left out) ÷ page views | AppTweak, by genre |
 | Store listing to install (Android) | Installs from the Google Play store listing ÷ its visitors, from launch day on | Google's peer percentiles when they are on record, else AppTweak's Google Play average |
 | Search clicks | Page views from search ÷ impressions in search | AppFollow's category medians |
-| Returning players, day 1, 7, 30 | The share of new players who came back N days later | GameAnalytics' yearly report (iOS and Android together; day 1's top quarter per platform) |
+| Returning players, day 1, 7, 30 | The share of new players who came back N days later | On the iOS view, Apple's peer percentiles for day 1 and day 7 when they are on record; otherwise, and for day 30, GameAnalytics' yearly report (iOS and Android together; day 1's top quarter per platform) |
 | Session length, playtime | Seconds a session and seconds a player a day | GameAnalytics' yearly report; on Android, Google's peer percentiles for time in the app per daily player |
 | Daily ÷ monthly players, players lost (Android) | Play Console's own figures for the game, from launch day on | Google's peer percentiles; for players lost, less is better |
 | Paying players | Of the players whose seventh day fell in the range, the share who bought within their 7 days (RevenueCat) | Published indie figures; on Android, RevenueCat's Android median |
@@ -417,13 +417,27 @@ To refresh it, upsert the row with the same shape:
 ```
 
 Apple's peer percentiles (App Store Connect, Analytics, Benchmarks) come from a
-signed-in console too, so they are kept the same way, as `manual.apple_peers`:
+signed-in console too, so they are kept the same way, one row a game, as
+`manual.apple_peers`. Each figure is a share (0.0181 is 1.81%) or US dollars,
+and a row ID's block is used in place of the published average on the iOS
+view (`d1` and `d7` on the iOS view only, since Apple's are iOS players; the
+all-platforms view keeps GameAnalytics'). A block's own `week` overrides the
+fact's when Apple shows that metric for another week. `before` says, per row,
+what the average was before Apple's, and shows under the row's source. The
+row's source reads "Apple App Store Connect peer benchmarks, <group>, <week>
+(read <read_at>)". `history` keeps earlier weeks; the dashboard doesn't read it.
 
 ```json
-{ "week": "the week of ...", "group": "the peer group",
+{ "week": "week of Nov 9–15 2026", "group": "Simulation, freemium", "read_at": "YYYY-MM-DD",
   "store_conversion": { "p25": 0, "p50": 0, "p75": 0 },
-  "proceeds_per_payer": { "p25": 0, "p50": 0, "p75": 0 } }
+  "d1": { "p25": 0, "p50": 0, "p75": 0 }, "d7": { "p25": 0, "p50": 0, "p75": 0 },
+  "proceeds_per_payer": { "p25": 0, "p50": 0, "p75": 0, "week": "week of ..." },
+  "before": { "store_conversion": "Until ... the average here was ..." },
+  "history": [{ "week": "...", "store_conversion": { "p25": 0, "p50": 0, "p75": 0 } }] }
 ```
+
+When Apple adds a week, move the current week's figures into `history`, then
+set `week`, `read_at` and the figures (only those Apple shows; leave the rest).
 
 Google's are in Play Console, Statistics, Compare to peers, which has no API.
 They are kept as `manual.google_peers`, with `"platform": "android"` so only

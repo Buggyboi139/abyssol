@@ -406,7 +406,7 @@ test('without sales reports the App Store\'s analytics downloads stand in, and t
   expect(byHand.charts.retention).toMatchObject({ source: 'GameAnalytics, read 2026-01-02' }); expect(byHand.charts.retention.points.map((p) => p.day)).toEqual([0, 1]);
   // Apple's peer percentiles, kept as a fact, take the place of the published average.
   expect(row(an, 'store_conversion')).toMatchObject({ percentiles: false, average: 0.011 }); expect(row(an, 'proceeds_per_payer')).toBeUndefined();
-  expect(row(byHand, 'store_conversion')).toMatchObject({ percentiles: true, average: 0.03, low: 0.01, high: 0.05, verdict: 'Between the 25th and 50th percentile', short: '25th–50th', source: 'App Store Connect peer benchmarks' });
+  expect(row(byHand, 'store_conversion')).toMatchObject({ percentiles: true, average: 0.03, low: 0.01, high: 0.05, verdict: 'Between the 25th and 50th percentile', short: '25th–50th', source: 'Apple App Store Connect peer benchmarks, Simulation, the week of January 1' });
   expect(row(byHand, 'store_conversion').where).toContain('the week of January 1'); expect(row(byHand, 'proceeds_per_payer')).toMatchObject({ average: 8, value: null });
   expect(row(byHand, 'store_conversion').note).toBeNull();
   expect(byHand.charts.ftue.steps.map((x) => x.key)).toEqual(['01_Loaded', '02_Wardrobe']);
@@ -444,6 +444,34 @@ test('each platform\'s view takes its own averages, and iOS-only facts stay off 
   expect(row(android, 'd1')).toMatchObject({ value: null, need: 'Needs PostHog' }); expect(row(android, 'session_length').value).toBeNull();
   expect(row(android, 'proceeds_per_payer')).toBeUndefined(); expect(row(android, 'store_conversion')).toBeUndefined();
   expect(android.charts.retention.points).toBeUndefined(); expect(ios.charts.retention.source).toBe('GameAnalytics, read 2026-01-02');
+});
+
+test('Apple\'s peers set iOS day 1 and day 7 beside their percentiles, each with its week, read date and what stood before', () => {
+  const now = Date.parse('2026-11-25T20:00:00Z'), { from, to } = rangeDates('30d', now);
+  const live = { status: 'live', launched: addDays(from, -3) };
+  const game = { slug: 'g', display_name: 'G', status: 'live', config: { genre: 'simulation', platforms: { ios: live, android: live } } };
+  const days = dates(from, addDays(to, -2)), tot = (v) => ({ sum: v * days.length, avg: v, last: v, n: days.length });
+  const hand = { source: 'GameAnalytics', read_at: '2026-01-02', retention: { d1: { back: 15, size: 50 }, d7: { back: 3, size: 50 }, d30: { back: 1, size: 50 } } };
+  const peers = { week: 'week of Nov 9–15 2026', group: 'Simulation, freemium', read_at: '2026-11-29',
+    store_conversion: { p25: 0.0084, p50: 0.0181, p75: 0.0356 }, d1: { p25: 0.2559, p50: 0.3514, p75: 0.4392 }, d7: { p25: 0.0382, p50: 0.0738, p75: 0.1253 },
+    proceeds_per_payer: { p25: 5.27, p50: 9.31, p75: 17.06, week: 'week of Nov 2–8 2026' },
+    before: { store_conversion: 'Until 2026-11-29 the average here was AppTweak\'s.', d1: 'Until 2026-11-29 the average here was GameAnalytics\'.' } };
+  const view = (platform) => buildGame({ game, platform, from, to, prev: {}, hourly: {}, cohorts: [], sync: [], series: {}, life: {},
+    totals: { 'google.installs': tot(3), 'apple.an_downloads': tot(3), 'apple.an_redownloads': tot(0), 'apple.impressions_unique': tot(300) },
+    facts: { 'manual.gameanalytics': { value: hand, at: now }, 'manual.apple_peers': { value: peers, at: now } } }, { range: '30d', now });
+  const row = (g, id) => g.extras.benchmarks.rows.find((r) => r.id === id);
+  const [all, ios, android] = ['all', 'ios', 'android'].map(view);
+  const src = 'Apple App Store Connect peer benchmarks, Simulation, freemium, week of Nov 9–15 2026 (read 2026-11-29)';
+  expect(row(ios, 'd1')).toMatchObject({ percentiles: true, average: 0.3514, low: 0.2559, high: 0.4392, short: '25th–50th', source: src });
+  expect(row(ios, 'd1').where).toContain('Until 2026-11-29 the average here was GameAnalytics');
+  expect(row(ios, 'd7')).toMatchObject({ percentiles: true, average: 0.0738, low: 0.0382, high: 0.1253, short: '25th–50th', source: src });
+  expect(row(ios, 'd30')).toMatchObject({ percentiles: false, average: 0.007, source: 'GameAnalytics, 2026 benchmarks' });
+  expect(row(ios, 'store_conversion')).toMatchObject({ percentiles: true, average: 0.0181, low: 0.0084, high: 0.0356, short: '25th–50th', source: src });
+  expect(row(ios, 'store_conversion').value).toBeCloseTo(0.01); expect(row(ios, 'store_conversion').where).toContain('AppTweak');
+  expect(row(ios, 'proceeds_per_payer')).toMatchObject({ average: 9.31, source: 'Apple App Store Connect peer benchmarks, Simulation, freemium, week of Nov 2–8 2026 (read 2026-11-29)' });
+  // Apple's retention is iOS players alone: the all-platforms and Android views keep GameAnalytics'.
+  expect(row(all, 'd1')).toMatchObject({ percentiles: false, average: 0.22, source: 'GameAnalytics, 2026 benchmarks' });
+  expect(row(android, 'd1')).toMatchObject({ percentiles: false, average: 0.22 }); expect(row(android, 'd7')).toMatchObject({ percentiles: false, average: 0.04 });
 });
 
 test('Google\'s peer percentiles sit on the Android view alone, with the rows only Google measures', () => {

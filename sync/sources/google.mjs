@@ -4,8 +4,9 @@
 //     only once enough devices run the app.
 //   Play's monthly statistics exports (a Cloud Storage bucket): installs,
 //     uninstalls, ratings, daily crash and ANR counts, and store listing
-//     visitors and the installs they made, overall and from Play search and
-//     Explore. The Reporting API has none of these, so they need
+//     visitors and the installs they made, overall, from Play search and
+//     Explore, by Play search term and by UTM-tagged link. The Reporting
+//     API has none of these, so they need
 //     GOOGLE_PLAY_BUCKET (Play Console, Download reports, Statistics: the
 //     pubsite_prod_... name in "Copy Cloud Storage URI"). Play writes them
 //     several days late.
@@ -14,7 +15,7 @@
 // read by hand into the manual.google_peers fact (README, Numbers read by hand).
 // Needs GOOGLE_PLAY_SERVICE_ACCOUNT_JSON, a service account invited in Play
 // Console with "View app information and download bulk reports".
-import { Rows, request, getJson, signJwt, parseTable, col, num, addDays, HttpError } from '../lib/util.mjs';
+import { Rows, request, getJson, signJwt, parseTable, col, num, addDays, keyPart, HttpError } from '../lib/util.mjs';
 import { sharedEnv } from '../lib/env.mjs';
 
 export const source = 'google';
@@ -123,7 +124,13 @@ export async function run(ctx) {
       await stats('store_performance', (row, d) => {
         const from = /search/i.test(col(row, /^traffic source$/i) || '') ? 'search' : /explore/i.test(col(row, /^traffic source$/i) || '') ? 'explore' : null;
         add(d, 'store_visitors_search', 0); add(d, 'store_visitors_explore', 0); add(d, 'store_acquisitions_search', 0); add(d, 'store_acquisitions_explore', 0);
-        if (from) { add(d, `store_acquisitions_${from}`, num(col(row, /^store listing acquisitions$/i))); add(d, `store_visitors_${from}`, num(col(row, /^store listing visitors$/i))); }
+        const got = num(col(row, /^store listing acquisitions$/i)), seen = num(col(row, /^store listing visitors$/i));
+        if (from) { add(d, `store_acquisitions_${from}`, got); add(d, `store_visitors_${from}`, seen); }
+        // Which Play search term or which tagged link (UTM source and campaign) brought them. Play folds what it won't
+        // name into "Other"; that is left out here, so these add up to less than the totals.
+        const term = named(col(row, /^search term$/i)), utmSource = named(col(row, /^utm source$/i)), utmCampaign = named(col(row, /^utm campaign$/i));
+        if (term) { add(d, `store_visitors_term:${keyPart(term)}`, seen); add(d, `store_acquisitions_term:${keyPart(term)}`, got); }
+        if (utmSource || utmCampaign) { const c = keyPart([utmSource, utmCampaign].filter(Boolean).join(' / ')); add(d, `store_visitors_utm:${c}`, seen); add(d, `store_acquisitions_utm:${c}`, got); }
       }, 'traffic_source');
       for (const [d, t] of day) for (const [k, v] of Object.entries(t)) rows.set('android', d, k, v);
       parts++; notes.push(`store listing: ${day.size} days`);
@@ -143,6 +150,9 @@ export async function run(ctx) {
   if (!parts) return { status: 'error', message: notes.join('. ') };
   return { status: 'ok', daily, hourly: [], message: `${daily.length} rows. ${notes.join('. ')}` };
 }
+
+/** A search term or UTM value Play names: not blank, not its "Other" bucket, not its "(not set)". */
+const named = (v) => { const t = String(v ?? '').trim(); return t && !/^(other|\(not set\)|not set|-)$/i.test(t) ? t : null; };
 
 function explain(e) {
   if (e instanceof HttpError && e.status === 403) return 'the service account has no access (403)';

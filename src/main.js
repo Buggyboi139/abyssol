@@ -472,6 +472,16 @@ function gameView(v) {
     const once = x.gfx.unit !== 'player-days', unit = once ? 'players' : 'player-days', rows = x.gfx.levels.map((s) => ({ ...s, v: s.players }));
     more.push(barsPanel({ title: 'Graphics level', source: 'PostHog', about: [fact('Counted', once ? 'Each player once' : 'Player-days'), say(once ? 'Each player counts once, at the level their game last settled on in the range.' : 'A player counts once for every day they played, so these are player-days, not players. The next PostHog sync counts each player once.')], rows, label: (r) => `Level ${r.level}`, valueText: (r) => `${fmt(r.players, 'int')} · ${fmt(r.share, 'pct')}`, tip: (r) => [`${fmt(r.players, 'int')} ${unit}`, `${fmt(r.share, 'pct')} of them`], columns: ['Level', once ? 'Players' : 'Player-days', 'Share'], cells: (r) => [`Level ${r.level}`, fmt(r.players, 'int'), fmt(r.share, 'pct')] }));
   }
+  if (x.play) for (const [list, title, what] of [[x.play.terms, 'Google Play search terms', 'Search term'], [x.play.campaigns, 'Google Play campaigns', 'UTM source / campaign']]) {
+    if (!list.length) continue;
+    const rows = list.map((r) => ({ ...r, v: r.visitors }));
+    more.push(barsPanel({
+      title, source: 'Google Play', about: [say('Store listing visitors and the installs they made, as Play reports them several days late. Play folds what it does not name into Other, which is left out.')], rows, label: (r) => r.name,
+      valueText: (r) => `${fmt(r.visitors, 'int')} visitors · ${fmt(r.installs, 'int')} installs`,
+      tip: (r) => [`${fmt(r.visitors, 'int')} visitors`, `${fmt(r.installs, 'int')} installs`, ...(r.rate != null ? [`${fmt(r.rate, 'pct')} converted`] : [])],
+      columns: [what, 'Visitors', 'Installs', 'Conversion'], cells: (r) => [r.name, fmt(r.visitors, 'int'), fmt(r.installs, 'int'), r.rate == null ? '—' : fmt(r.rate, 'pct')],
+    }));
+  }
   if (x.community) more.push(h('section', { class: 'panel' }, panelHead(x.community.label, info(x.community.label, fact('Source', 'Game database'))), tiles(x.community.tiles)));
   if (x.more) more.push(h('section', { class: 'panel' }, panelHead('More numbers', info('More numbers', x.more.map((t) => fact(t.label, t.source)))), tiles(x.more)));
   if (more.length) out.push(h('div', { class: 'grid' }, more));

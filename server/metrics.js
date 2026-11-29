@@ -585,6 +585,7 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
       // Players lost: Google's uninstalls over its active devices, day by day since launch, as one rate.
       const ai = byDay('google.active_installs'), un = byDay('google.uninstalls'), lossDays = [...ai].filter(([d, v]) => v > 0 && un.has(d)).map(([d]) => d);
       const A = lossDays.reduce((x, d) => x + ai.get(d), 0), U = lossDays.reduce((x, d) => x + un.get(d), 0);
+      if (!A && raw.series?.['google.active_installs']?.length) out.user_loss = { need: `Google Play has posted no day since launch${liveSince ? ` on ${liveSince}` : ''} yet` };
       if (A > 0) out.user_loss = { value: U / A, how: `${int(U)} uninstalls ÷ ${int(A)} active-device days, ${lossDays.length} days from ${lossDays[0]} to ${lossDays.at(-1)} · Google Play`, note: A / lossDays.length < 100 ? 'Fewer than 100 active devices a day: one uninstall moves it a lot.' : null };
       return out;
     };

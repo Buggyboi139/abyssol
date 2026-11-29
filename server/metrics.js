@@ -401,6 +401,16 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
 
   // ---- Extras, shown only when there is something to show ----
   const extras = {};
+  // Google Play's listing visitors and installs by search term and by UTM-tagged link, the most visitors first.
+  const sources = (kind) => {
+    const m = new Map(), of = (k) => m.get(k) || m.set(k, { name: k.replace(/_/g, ' '), visitors: 0, installs: 0 }).get(k);
+    for (const s of byPrefix(`google.store_visitors_${kind}:`)) of(s.key).visitors = s.value;
+    for (const s of byPrefix(`google.store_acquisitions_${kind}:`)) of(s.key).installs = s.value;
+    return [...m.values()].filter((r) => r.visitors > 0 || r.installs > 0).map((r) => ({ ...r, rate: r.visitors > 0 ? r.installs / r.visitors : null }))
+      .sort((a, b) => b.visitors - a.visitors || b.installs - a.installs).slice(0, 10);
+  };
+  const terms = sources('term'), campaigns = sources('utm');
+  extras.play = terms.length || campaigns.length ? { terms, campaigns } : null;
   const STORE = [['Open', 'Opened the store'], ['Tap', 'Tapped a price'], ['Sheet', 'Purchase sheet'], ['Bought', 'Bought'], ['Cancel', 'Cancelled'], ['Pending', 'Pending'], ['Error', 'Error'], ['NotReady', 'Store not ready']];
   const store = Object.fromEntries(byPrefix('posthog.store:').map((s) => [s.key, s.value]));
   extras.store = STORE.some(([k]) => store[k] > 0) ? { steps: STORE.filter(([k]) => store[k] != null).map(([k, label]) => ({ key: k, label, count: store[k] })) } : null;
@@ -455,6 +465,10 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
   tile('google.store_visitors', 'Store listing visitors', 'sum', 'int', 'Google Play');
   tile('google.store_visitors_search', 'Visitors from Play search', 'sum', 'int', 'Google Play');
   tile('google.store_visitors_explore', 'Visitors from Explore', 'sum', 'int', 'Google Play');
+  // Uninstalls against installs in the range: Play counts an uninstall on the day it happens, whenever the install was.
+  const ins = T('google.installs')?.sum, outs = T('google.uninstalls')?.sum;
+  if (outs != null && (ins > 0 || outs > 0)) more.push({ label: 'Uninstalls', value: outs, format: 'int', source: 'Google Play' });
+  if (ins > 0 && outs != null) more.push({ label: 'Uninstalls per install', value: outs / ins, format: 'pct', source: 'Google Play' });
   tile('google.rating_total', 'Rating', 'last', 'rating', 'Google Play');
   tile('google.reviews_7d', 'Reviews, last 7 days', 'last', 'int', 'Google Play');
   tile('posthog.app_errors', 'App errors', 'sum', 'int', 'PostHog');

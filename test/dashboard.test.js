@@ -162,6 +162,17 @@ test('the live game has every chart; games in review and before launch have clea
   const android = await (await call('/api/game/pearl-tide?platform=android', { headers: { cookie } })).json();
   expect(android.state).toBe('live');
   expect(android.has_data).toBe(true);
+  // Google Play's listing visitors by search term and by UTM-tagged link, and uninstalls against installs.
+  expect(android.extras.play.terms[0]).toMatchObject({ name: 'mermaid' });
+  expect(android.extras.play.terms[0].visitors).toBe(android.extras.play.terms[0].installs * 3);
+  expect(android.extras.play.terms.map((r) => r.name)).not.toContain('Other');
+  expect(android.extras.play.campaigns[0]).toMatchObject({ name: 'reddit / launch week', rate: 0.25 });
+  const more = Object.fromEntries(android.extras.more.map((t) => [t.label, t]));
+  expect(more.Uninstalls.value).toBeGreaterThan(0);
+  // The mock's Play installs one uninstall a day against each day's new players.
+  expect(more['Uninstalls per install']).toMatchObject({ format: 'pct', source: 'Google Play' });
+  expect(more['Uninstalls per install'].value).toBeGreaterThan(0);
+  expect(more['Uninstalls per install'].value).toBeLessThan(1);
 
   for (const [slug, badge] of [['chillwater-lake', 'In review'], ['game-3', 'Pre-launch'], ['game-4', 'Pre-launch']]) {
     for (const q of ['', '?range=7d&platform=ios', '?range=90d&platform=android']) {

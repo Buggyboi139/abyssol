@@ -122,6 +122,18 @@ export async function run(ctx) {
     facts.push({ key: 'posthog.gfx', value: { as_of: new Date(now).toISOString(), zone, ranges } });
   });
 
+  // Players: how many different players were seen in each of the dashboard's ranges, by platform (a monthly active
+  // count for the 30-day range; the daily dau rows would count a player once for every day they played).
+  await step('players', async () => {
+    const ranges = {};
+    const PF = `multiIf(${P} like 'ios%' or ${P} like 'iphone%' or ${P} like 'ipad%', 'ios', ${P} like 'android%', 'android', 'other')`;
+    for (const [k, n] of Object.entries(RANGES)) {
+      const r = await hogql(`select arrayJoin([platform, 'all']) as p, uniq(distinct_id) as players from (select distinct_id, ${PF} as platform from events where timestamp >= ${at(dayStart(addDays(today, -(n - 1)), zone))} and ${PF} in (${[...live].map((x) => `'${x}'`).join(', ') || "''"}) group by distinct_id, platform) group by p limit 100`);
+      ranges[k] = Object.fromEntries(['all', ...platforms].map((p) => [p, +(r.find((x) => x.p === p)?.players) || 0]));
+    }
+    facts.push({ key: 'posthog.players', value: { as_of: new Date(now).toISOString(), zone, ranges } });
+  });
+
   // Session length: each PostHog session ($session_id) from its first event to its last, counted in the range its
   // start falls in, for each of the dashboard's ranges and live platform: how many, the average and the median, in
   // seconds (a median can't be added up from days, so it's worked out here for each range). posthog-js

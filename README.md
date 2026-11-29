@@ -486,6 +486,20 @@ these rows alone, with the game's own downloads and first-month revenue: day-N
 retention, session length and paying players have no Play peer figure, so they
 stay on the iOS and all-platforms views.
 
+Where Play Console gives no figure for the game (`ours`), the dashboard works
+one out the same way from what it syncs, and says how in the row:
+
+| Key | Worked out as |
+|---|---|
+| `user_loss` | Google's uninstalls ÷ its active devices, summed over the days since launch |
+| `arpdau`, `purchases_per_dau`, `daily_buyer_ratio` | RevenueCat's revenue, purchases or buyer-days ÷ PostHog's player-days, over the days PostHog counted players |
+| `purchases_per_daily_buyer`, `purchase_value_daily` | RevenueCat's purchases ÷ buyer-days, or revenue ÷ purchases, over the same days |
+| `arpmau`, `purchases_per_mau`, `buyer_ratio` | RevenueCat's revenue, purchases or different buyers in the last 30 days ÷ PostHog's different players in them (`posthog.players`) |
+| `purchases_per_monthly_buyer` | Purchases in the last 30 days ÷ different buyers in them |
+
+`page_to_download_new`, `install_ctr`, the play times and the returning shares
+come from Play alone. Buyer-days are RevenueCat's daily `buyers` rows.
+
 | KPI | Rule |
 |---|---|
 | Revenue | The sum of RevenueCat's revenue. Proceeds and transactions sit under it. |

@@ -550,6 +550,44 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
       verdict: v < q.p25 ? 'Below the 25th percentile' : v < q.p50 ? 'Between the 25th and 50th percentile' : v < q.p75 ? 'Between the 50th and 75th percentile' : 'Above the 75th percentile',
       tone: lower ? (v > q.p75 ? 'bad' : v > q.p50 ? 'flat' : 'good') : v < q.p25 ? 'bad' : v < q.p50 ? 'flat' : 'good',
     });
+    // Android's own figures for the Play rows Play Console leaves empty, defined as Play defines them (support.google.com/
+    // googleplay/android-developer/answer/9859173): a daily row over the days PostHog counted players, a monthly row over
+    // the last 30 days, players lost from Google's own daily counts. Revenue, purchases and buyers are RevenueCat's.
+    const androidOwn = () => {
+      const out = {}, inRange = (k) => (raw.series?.[k] || []).filter(([d]) => (!liveSince || d >= liveSince) && d >= from && d <= to);
+      const byDay = (k) => new Map(inRange(k));
+      const dau = inRange('posthog.dau').filter(([, v]) => v > 0), days = dau.map(([d]) => d), D = dau.reduce((x, [, v]) => x + v, 0);
+      const over = (k) => { const m = byDay(k); return days.some((d) => m.has(d)) ? days.reduce((x, d) => x + (m.get(d) || 0), 0) : null; };
+      const R = over('revenuecat.revenue'), X = over('revenuecat.transactions'), B = over('revenuecat.buyers');
+      const usd = (v) => `$${(v || 0).toFixed(2)}`, onDays = `the ${days.length} ${days.length === 1 ? 'day' : 'days'} PostHog counted players, ${span}`;
+      const loose = D < 300 ? 'Fewer than 300 player-days: read it loosely.' : null;
+      const noBuys = 'No purchases in this range';
+      if (D > 0) {
+        if (R != null) out.arpdau = { value: R / D, how: `${usd(R)} ÷ ${int(D)} player-days, ${onDays} · RevenueCat, PostHog`, note: loose };
+        if (X != null) out.purchases_per_dau = { value: X / D, how: `${int(X)} purchases ÷ ${int(D)} player-days, ${onDays} · RevenueCat, PostHog`, note: loose };
+        if (B != null) out.daily_buyer_ratio = { value: B / D, how: `${int(B)} buyer-days ÷ ${int(D)} player-days, ${onDays} · RevenueCat, PostHog`, note: loose };
+        if (X != null) out.purchases_per_daily_buyer = B > 0 ? { value: X / B, how: `${int(X)} purchases ÷ ${int(B)} buyer-days, ${onDays} · RevenueCat` } : { need: noBuys };
+        if (X != null) out.purchase_value_daily = X > 0 ? { value: R / X, how: `${usd(R)} ÷ ${int(X)} purchases, ${onDays} · RevenueCat` } : { need: noBuys };
+      }
+      // Monthly: the last 30 days, whatever the range, as Play's monthly figures are (Play's own month is 28 days).
+      const M = raw.facts?.['posthog.players']?.value?.ranges?.['30d']?.[platform] ?? null, m0 = addDays(to, -29);
+      const month = (k) => { const pts = (raw.life?.[k] || []).filter(([d]) => d >= m0 && d <= to); return pts.length ? pts.reduce((x, [, v]) => x + (v || 0), 0) : null; };
+      const R30 = month('revenuecat.revenue'), X30 = month('revenuecat.transactions'), P30 = rcLive?.payers_by_range?.['30d'] ?? null;
+      const last30 = 'the last 30 days';
+      if (M > 0) {
+        const since = (raw.series?.['posthog.dau'] || []).find(([, v]) => v > 0)?.[0];
+        const mLoose = [since > m0 ? `PostHog has counted players only since ${since}.` : null, M < 100 ? 'Fewer than 100 players: read it loosely.' : null].filter(Boolean).join(' ') || null;
+        if (R30 != null) out.arpmau = { value: R30 / M, how: `${usd(R30)} ÷ ${int(M)} different players, ${last30} · RevenueCat, PostHog`, note: mLoose };
+        if (X30 != null) out.purchases_per_mau = { value: X30 / M, how: `${int(X30)} purchases ÷ ${int(M)} different players, ${last30} · RevenueCat, PostHog`, note: mLoose };
+        if (P30 != null) out.buyer_ratio = { value: P30 / M, how: `${int(P30)} ${P30 === 1 ? 'player' : 'different players'} who bought ÷ ${int(M)} who played, ${last30} · RevenueCat, PostHog`, note: mLoose };
+      }
+      if (X30 != null && P30 != null) out.purchases_per_monthly_buyer = P30 > 0 ? { value: X30 / P30, how: `${int(X30)} purchases ÷ ${int(P30)} ${P30 === 1 ? 'player' : 'different players'} who bought, ${last30} · RevenueCat` } : { need: 'No purchases in the last 30 days' };
+      // Players lost: Google's uninstalls over its active devices, day by day since launch, as one rate.
+      const ai = byDay('google.active_installs'), un = byDay('google.uninstalls'), lossDays = [...ai].filter(([d, v]) => v > 0 && un.has(d)).map(([d]) => d);
+      const A = lossDays.reduce((x, d) => x + ai.get(d), 0), U = lossDays.reduce((x, d) => x + un.get(d), 0);
+      if (A > 0) out.user_loss = { value: U / A, how: `${int(U)} uninstalls ÷ ${int(A)} active-device days, ${lossDays.length} days from ${lossDays[0]} to ${lossDays.at(-1)} · Google Play`, note: A / lossDays.length < 100 ? 'Fewer than 100 active devices a day: one uninstall moves it a lot.' : null };
+      return out;
+    };
     const rows = [];
     // Peer percentiles are read from each store's console by hand and kept as a fact: Apple's { week, group, <row id>:
     // { p25, p50, p75 } }, Google's { read_at, days, group, <row id>: { p25, p50, p75, ours, ours_days } }. Each view
@@ -656,9 +694,12 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     if (!playOnly && S?.per_player_day_secs > 0) add('Playing', 'playtime', bench.playtime, { format: 'mins', value: S.per_player_day_secs, how: `${int(S.player_days)} days of play, ${(S.sessions / S.player_days).toFixed(1)} sessions each · ${readOn}`, note: S.note || null });
     // Rows only Google measures, the game's figure and its peers read from Play Console together, so both share one
     // definition. The game's own counts only days since launch (closed-test players before it would count otherwise).
+    // Where Play Console has no figure for the game, ours is worked out the same way from what we sync (own[id]).
+    const own = playOnly ? androidOwn() : {};
     const fromGoogle = (group, id, format) => {
       const q = peers?.[id]; if (platform !== 'android' || q?.p50 == null || rows.some((r) => r.id === id)) return;
-      add(group, id, bench[id], { format, value: q.ours ?? null, how: `Play Console's own figure for the game, ${q.ours_days || 'since launch'}, read ${peers.read_at}`, need: 'Play Console shows no figure for the game yet' });
+      if (q.ours != null || !own[id]) add(group, id, bench[id], { format, value: q.ours ?? null, how: `Play Console's own figure for the game, ${q.ours_days || 'since launch'}, read ${peers.read_at}`, need: 'Play Console shows no figure for the game yet' });
+      else add(group, id, bench[id], { format, ...own[id] });
     };
     fromGoogle('Getting found', 'page_to_download_new', 'pct');
     fromGoogle('Getting found', 'install_ctr', 'pct');

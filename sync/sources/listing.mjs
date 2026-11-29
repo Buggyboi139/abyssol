@@ -51,9 +51,20 @@ async function lastCounts(ctx) {
 
 const lookup = async (ctx, appId, cc) => (await getJson(ctx.fetchImpl, `${ITUNES}/lookup?id=${encodeURIComponent(appId)}&country=${cc}`, { retries: 1 })).results?.[0] || null;
 
+/** The newest of some version strings (nulls and unreadable ones skipped), or null. */
+export const newestVersion = (...vs) => vs.filter((v) => versionParts(v)).reduce((a, v) => (a == null || versionNewer(v, a) ? v : a), null);
+
+/** The version the last listing pull found on sale, or null. */
+async function lastOnSale(ctx) {
+  try { return ctx.fact ? (await ctx.fact('listing.ios'))?.version || null : null; } catch { return null; }
+}
+
 /**
  * The version on sale for a platform, for RevenueCat's tester rule: from this
- * run's listing pull, else one lookup. null when it cannot be told.
+ * run's listing pull, else one lookup. Never older than the last listing pull
+ * found: Apple's lookup can answer the version before a release for a while
+ * after it (on 2026-11-29 a quick run read 1.3.9 an hour into 1.3.10, and
+ * every new player on 1.3.10 was left out as a tester). null when it cannot be told.
  */
 export async function onSale(ctx, game, platform) {
   if (platform !== 'ios') return null;
@@ -62,6 +73,7 @@ export async function onSale(ctx, game, platform) {
   const appId = game.platforms?.ios?.app_store_id;
   let v = null;
   try { v = appId ? (await lookup(ctx, appId, (game.storefronts || ['us'])[0]))?.version || null : null; } catch { /* the rule goes without it */ }
+  v = newestVersion(v, await lastOnSale(ctx));
   ctx.cache.set(id, { on_sale: v });
   return v;
 }
@@ -147,7 +159,8 @@ export async function run(ctx) {
   }
 
   const live = versions?.find((v) => ON_SALE.test(v.state));
-  const onSaleVersion = live && !versionNewer(app.version, live.version) ? live.version : app.version;
+  // App Store Connect's version on sale when it has one; without it, never older than the last pull found (the lookup can lag a release).
+  const onSaleVersion = live && !versionNewer(app.version, live.version) ? live.version : live ? app.version : newestVersion(app.version, await lastOnSale(ctx));
   const pending = (versions || []).filter((v) => !ON_SALE.test(v.state) && !DONE.test(v.state) && versionNewer(v.version, onSaleVersion));
   ctx.cache.set(`listing:${game.slug}:ios`, { on_sale: onSaleVersion });
 

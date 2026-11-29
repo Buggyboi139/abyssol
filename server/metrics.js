@@ -541,17 +541,25 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     // { p25, p50, p75 } }, Google's { read_at, days, group, <row id>: { p25, p50, p75, ours, ours_days } }. Each view
     // takes its own store's: an App Store number is never set beside Google's peers, or the other way round.
     const peers = platform === 'android' ? ownFact('manual.google_peers') : ownFact('manual.apple_peers');
-    const peersRead = peers?.week ? ` Read from App Store Connect for ${peers.week}.` : peers?.read_at ? ` Read from Play Console on ${peers.read_at}${peers.days ? `, the days ${peers.days}` : ''}.` : '';
+    // Apple's are a week at a time, and a row's figures may be from a week of their own (q.week): the source names the
+    // peer group, the week and the day they were read, so the dashboard says exactly whose they are.
+    const appleWeek = (q) => q?.week || peers?.week || null;
+    const peersRead = (q) => (platform === 'android'
+      ? (peers?.read_at ? ` Read from Play Console on ${peers.read_at}${peers.days ? `, the days ${peers.days}` : ''}.` : '')
+      : appleWeek(q) ? ` Read from App Store Connect, ${appleWeek(q)}${peers.read_at ? `, on ${peers.read_at}` : ''}.` : '');
+    const peersSource = (b, q) => (platform === 'android' || !appleWeek(q) ? b.peers_source
+      : `${[b.peers_source, peers.group, appleWeek(q)].filter(Boolean).join(', ')}${peers.read_at ? ` (read ${peers.read_at})` : ''}`);
     // An average published for one platform (an ios or android block in the config) replaces the shared one on that platform's view.
     const forP = (b) => (b?.[platform] ? { ...b, ...b[platform] } : b);
     const add = (group, id, b0, o) => {
       const b = forP(b0);
-      const q = peers?.[id]?.p50 != null ? peers[id] : null, value = o.value ?? null;
+      // o.peers false keeps a row off the peers (Apple's retention is iOS players alone: not the all-platforms view).
+      const q = o.peers !== false && peers?.[id]?.p50 != null ? peers[id] : null, value = o.value ?? null;
       const scale = q ? { average: q.p50, low: q.p25, high: q.p75, top: null, percentiles: true } : { average: b.mid ?? null, low: b.low ?? null, high: b.high ?? null, top: b.top ?? null, percentiles: false };
       rows.push({
         id, group, label: b.label, what: o.what || b.what, format: o.format || 'pct', value, how: value != null ? o.how : null, ...scale,
         peer_group: q ? peers.group || null : null, ...(q ? placed(value, q, b.lower) : beside(value, b)),
-        where: q ? `${b.peers_where}${peersRead}` : b.where, source: q ? b.peers_source : b.source, url: q ? b.peers_url : b.url, need: value == null ? o.need || 'No figure yet' : null, note: (value != null && o.note) || null,
+        where: q ? `${b.peers_where}${peersRead(q)}${peers.before?.[id] ? ` ${peers.before[id]}` : ''}` : b.where, source: q ? peersSource(b, q) : b.source, url: q ? b.peers_url : b.url, need: value == null ? o.need || 'No figure yet' : null, note: (value != null && o.note) || null,
       });
     };
     const needApple = 'Needs App Store Connect analytics';
@@ -617,10 +625,11 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     // them: the share of a day's players who had played before is a different, far higher number.
     const R = bench.retention, thin = (size) => (size < 100 ? 'Fewer than 100 players: read it loosely.' : null);
     for (const N of [1, 7, 30]) {
-      const k = kept(N), m = manual?.retention?.[`d${N}`], b = { what: R.what, where: R.where, source: R.source, url: R.url, ...forP(R[`d${N}`]) };
-      if (k) add('Playing', `d${N}`, b, { value: k.rate, how: `${int(k.back)} of ${int(k.size)} new players came back on day ${N} · PostHog`, note: thin(k.size) });
-      else if (m?.size > 0) add('Playing', `d${N}`, b, { value: m.back / m.size, how: `${int(m.back)} of ${int(m.size)} new players came back on day ${N}${m.cohorts ? `, ${m.cohorts}` : ''} · ${readOn}`, note: [thin(m.size), manual.retention.note].filter(Boolean).join(' ') || null });
-      else add('Playing', `d${N}`, b, { need: manual ? `No players ${N} days old yet` : syncBy.posthog?.state === 'ok' ? `No players ${N} ${N === 1 ? 'day' : 'days'} old yet` : 'Needs PostHog' });
+      const k = kept(N), m = manual?.retention?.[`d${N}`], ios = { peers: platform === 'ios' };
+      const b = { what: R.what, where: R.where, source: R.source, url: R.url, peers_where: R.peers_where, peers_source: R.peers_source, peers_url: R.peers_url, ...forP(R[`d${N}`]) };
+      if (k) add('Playing', `d${N}`, b, { ...ios, value: k.rate, how: `${int(k.back)} of ${int(k.size)} new players came back on day ${N} · PostHog`, note: thin(k.size) });
+      else if (m?.size > 0) add('Playing', `d${N}`, b, { ...ios, value: m.back / m.size, how: `${int(m.back)} of ${int(m.size)} new players came back on day ${N}${m.cohorts ? `, ${m.cohorts}` : ''} · ${readOn}`, note: [thin(m.size), manual.retention.note].filter(Boolean).join(' ') || null });
+      else add('Playing', `d${N}`, b, { ...ios, need: manual ? `No players ${N} days old yet` : syncBy.posthog?.state === 'ok' ? `No players ${N} ${N === 1 ? 'day' : 'days'} old yet` : 'Needs PostHog' });
     }
     const S = manual?.session, ph = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
     if (ph?.sessions > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: ph.avg_secs, how: `The average of ${int(ph.sessions)} sessions, ${span}; the median is ${(ph.median_secs / 60).toFixed(1)} min · PostHog`, note: ph.sessions < 100 ? 'Fewer than 100 sessions: read it loosely.' : null });

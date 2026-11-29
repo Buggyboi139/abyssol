@@ -18,11 +18,11 @@
     "label": "Store conversion",
     "what": "Downloads and redownloads for every time the listing was shown: downloads for every impression",
     "mid": 0.011, "high": 0.027,
-    "where": "AppTweak's 2025 US App Store average for Games, downloads for every impression, from apps whose publishers use its tool; Simulation games average 2.7%. Apple's own peer percentiles replace it once they are read into the database.",
+    "where": "AppTweak's 2025 US App Store average for Games, downloads for every impression, from apps whose publishers use its tool; Simulation games average 2.7%. It stands only where Apple's own peer percentiles are not on record for the game (the manual.apple_peers fact).",
     "source": "AppTweak, US App Store, 2025",
     "url": "https://www.apptweak.com/en/aso-blog/average-app-conversion-rate-per-category",
     "peers_where": "Apple's own figures for free apps with in-app purchases in the same category, marketed or not: the 25th, 50th and 75th percentile.",
-    "peers_source": "App Store Connect peer benchmarks",
+    "peers_source": "Apple App Store Connect peer benchmarks",
     "peers_url": "https://developer.apple.com/help/app-store-connect/view-app-analytics/view-peer-group-benchmarks/"
   },
   "page_to_download": {
@@ -62,7 +62,10 @@
     "what": "New players who play again that many days later",
     "where": "GameAnalytics' median for 16,000 mobile games on iOS and Android together, with 1,000 or more monthly players in 2025, with the bottom and top quarter of games as the range. No figure exists for small or unmarketed games alone.",
     "source": "GameAnalytics, 2026 benchmarks",
-    "url": "https://www.gameanalytics.com/reports/2026-mobile-pc-gaming-benchmarks"
+    "url": "https://www.gameanalytics.com/reports/2026-mobile-pc-gaming-benchmarks",
+    "peers_where": "Apple's own figures for free apps with in-app purchases in the same category, marketed or not, a week at a time: of the players who first opened the app, the share who opened it again that many days later; the 25th, 50th and 75th percentile. iOS players only, so the all-platforms view keeps GameAnalytics' average.",
+    "peers_source": "Apple App Store Connect peer benchmarks",
+    "peers_url": "https://developer.apple.com/help/app-store-connect/view-app-analytics/view-peer-group-benchmarks/"
   },
   "session_length": {
     "label": "Session length",
@@ -132,7 +135,7 @@
     "label": "Proceeds per paying player",
     "what": "What a paying player brings in after the store's cut",
     "peers_where": "Apple's own figures for free apps with in-app purchases in the same category, marketed or not, a week at a time: the 25th, 50th and 75th percentile.",
-    "peers_source": "App Store Connect peer benchmarks",
+    "peers_source": "Apple App Store Connect peer benchmarks",
     "peers_url": "https://developer.apple.com/help/app-store-connect/view-app-analytics/view-peer-group-benchmarks/"
   },
   "purchase_value": {

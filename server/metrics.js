@@ -460,6 +460,9 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
   tile('posthog.app_errors', 'App errors', 'sum', 'int', 'PostHog');
   const loads = T('posthog.loads');
   if (loads?.sum > 0) more.push({ label: 'Average load time', value: (T('posthog.load_secs')?.sum || 0) / loads.sum, format: 'secs', source: 'PostHog' });
+  // Session length, from the posthog.sessions fact: a median can't be added up from days, so the sync works both out for each range.
+  const sess = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
+  if (sess?.sessions > 0) more.push({ label: 'Average session', value: sess.avg_secs, format: 'mins', source: 'PostHog' }, { label: 'Median session', value: sess.median_secs, format: 'mins', source: 'PostHog' });
   if (seen('posthog.dau')) { tile('posthog.context_lost', 'Lost graphics context', 'sum', 'int', 'PostHog'); tile('posthog.gfx_lite', 'Fell back to lite graphics', 'sum', 'int', 'PostHog'); }
   extras.more = more.length ? more : null;
 
@@ -619,8 +622,9 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
       else if (m?.size > 0) add('Playing', `d${N}`, b, { value: m.back / m.size, how: `${int(m.back)} of ${int(m.size)} new players came back on day ${N}${m.cohorts ? `, ${m.cohorts}` : ''} · ${readOn}`, note: [thin(m.size), manual.retention.note].filter(Boolean).join(' ') || null });
       else add('Playing', `d${N}`, b, { need: manual ? `No players ${N} days old yet` : syncBy.posthog?.state === 'ok' ? `No players ${N} ${N === 1 ? 'day' : 'days'} old yet` : 'Needs PostHog' });
     }
-    const S = manual?.session;
-    if (S?.secs > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: S.secs, how: `${int(S.sessions)} sessions · ${readOn}`, note: S.note || null });
+    const S = manual?.session, ph = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
+    if (ph?.sessions > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: ph.avg_secs, how: `The average of ${int(ph.sessions)} sessions, ${span}; the median is ${(ph.median_secs / 60).toFixed(1)} min · PostHog`, note: ph.sessions < 100 ? 'Fewer than 100 sessions: read it loosely.' : null });
+    else if (S?.secs > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: S.secs, how: `${int(S.sessions)} sessions · ${readOn}`, note: S.note || null });
     else { const secs = rate(sums('apple.session_seconds'), sums('apple.sessions')); add('Playing', 'session_length', bench.session_length, { format: 'mins', value: secs, how: `${int(sums('apple.sessions') || 0)} sessions from players who share usage with Apple, ${span}`, need: 'Needs session lengths' }); }
     if (S?.per_player_day_secs > 0) add('Playing', 'playtime', bench.playtime, { format: 'mins', value: S.per_player_day_secs, how: `${int(S.player_days)} days of play, ${(S.sessions / S.player_days).toFixed(1)} sessions each · ${readOn}`, note: S.note || null });
     // Rows only Google measures, the game's figure and its peers read from Play Console together, so both share one

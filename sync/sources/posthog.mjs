@@ -1,5 +1,5 @@
 // PostHog Query API (HogQL): daily and weekly active users, sessions, new
-// users, day 1 to day 30 retention, the first-steps and store funnels, unclean
+// users, session length, day 1 to day 30 retention, the first-steps and store funnels, unclean
 // exits, errors, load times, where the graphics level settled, the last 48
 // hours by the hour, and what the last day's players did, told in a few lines
 // each. A day is a day in the reporting time zone (config/games.json,
@@ -120,6 +120,27 @@ export async function run(ctx) {
       ranges[k] = out;
     }
     facts.push({ key: 'posthog.gfx', value: { as_of: new Date(now).toISOString(), zone, ranges } });
+  });
+
+  // Session length: each PostHog session ($session_id) from its first event to its last, counted in the range its
+  // start falls in, for each of the dashboard's ranges and live platform: how many, the average and the median, in
+  // seconds (a median can't be added up from days, so it's worked out here for each range). posthog-js
+  // ends a session after 30 minutes without an event, so a shorter stay in the background counts as play.
+  await step('session_length', async () => {
+    const starts = Object.entries(RANGES).map(([k, n]) => [k, at(dayStart(addDays(today, -(n - 1)), zone))]), widest = Math.max(...Object.values(RANGES));
+    const PF = `multiIf(${P} like 'ios%' or ${P} like 'iphone%' or ${P} like 'ipad%', 'ios', ${P} like 'android%', 'android', 'other')`;
+    const cols = starts.map(([k, a]) => `countIf(start >= ${a}) as n_${k}, avgIf(secs, start >= ${a}) as avg_${k}, quantileExact(0.5)(if(start >= ${a}, secs, null)) as med_${k}`).join(', ');
+    // A day before the widest range, so a session that began just before it is whole and left out, not cut short.
+    const r = await hogql(`select arrayJoin([platform, 'all']) as p, ${cols} from (select toString(properties.$session_id) as sid, any(${PF}) as platform, dateDiff('second', min(timestamp), max(timestamp)) as secs, min(timestamp) as start from events where timestamp >= ${at(dayStart(addDays(today, -widest), zone))} and toString(properties.$session_id) != '' group by sid having start >= ${at(dayStart(addDays(today, -(widest - 1)), zone))} and platform in (${[...live].map((p) => `'${p}'`).join(', ') || "''"})) group by p limit 100`);
+    const ranges = {};
+    for (const [k] of starts) {
+      ranges[k] = {};
+      for (const x of r) {
+        const n = +x[`n_${k}`] || 0;
+        ranges[k][x.p] = n ? { sessions: n, avg_secs: +x[`avg_${k}`] || 0, median_secs: +x[`med_${k}`] || 0 } : { sessions: 0, avg_secs: null, median_secs: null };
+      }
+    }
+    facts.push({ key: 'posthog.sessions', value: { as_of: new Date(now).toISOString(), zone, ranges } });
   });
 
   // The last 48 hours, by the hour: who was playing, and who was seen for the first time.

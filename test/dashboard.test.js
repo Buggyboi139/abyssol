@@ -243,6 +243,15 @@ test('today, the listing, ranks, downloads, stories and benchmarks come on one c
     if (r.value == null) { expect(r.need).toBeTruthy(); expect(r.verdict).toBeNull(); expect(r.short).toBeNull(); } else { expect(r.how).toBeTruthy(); expect(r.verdict).toBeTruthy(); expect(r.short.length).toBeLessThan(14); expect(['good', 'flat', 'bad']).toContain(r.tone); }
   }
 
+  // Session length: the average and the median for the range, worked out by PostHog for each range (the mock's 30 days).
+  const tilesOf = (v) => Object.fromEntries((v.extras.more || []).map((t) => [t.label, t]));
+  expect(tilesOf(pt)['Average session']).toMatchObject({ value: 564, format: 'mins', source: 'PostHog' });
+  expect(tilesOf(pt)['Median session']).toMatchObject({ value: 280, format: 'mins', source: 'PostHog' });
+  expect(rows.find((r) => r.id === 'session_length')).toMatchObject({ value: 564, format: 'mins' });
+  expect(rows.find((r) => r.id === 'session_length').how).toBe('The average of 200 sessions, last 30 days; the median is 4.7 min · PostHog');
+  const ptIos = await (await call('/api/game/pearl-tide?range=7d&platform=ios', { headers: { cookie } })).json();
+  expect(tilesOf(ptIos)['Median session']).toMatchObject({ value: 300 }); expect(tilesOf(ptIos)['Average session']).toMatchObject({ value: 600 });
+
   // Graphics levels: each player once (the posthog.gfx fact), fewer than the daily rows, which count a player every day they play.
   expect(pt.extras.gfx.unit).toBe('players');
   const shares = [0.05, 0.3, 0.2, 0.25, 0.15, 0.05], range = dates(from, to);

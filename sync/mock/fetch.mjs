@@ -159,6 +159,11 @@ function posthog(u, body, today) {
   if (q.includes('active24')) {
     return out(['platform', 'active24', 'new24', 'back24', 'bought24', 'active', 'fresh', 'back', 'everyone'], plats.map((p) => { const m = mockDay(game, p, today), n = Math.round(m.newUsers * 0.6), a = Math.round(m.dau * 0.7); return [p, m.dau, m.newUsers, m.dau - m.newUsers, m.transactions, a, n, a - n, m.dau * 30]; }));
   }
+  if (q.includes('as med_')) {
+    // Session length for each range: iOS players stay longer than Android's.
+    const ks = [...q.matchAll(/as n_(\w+)/g)].map((m) => m[1]), at = { ios: [40, 600, 300], android: [10, 420, 240], all: [50, 564, 280] };
+    return out(['p', ...ks.flatMap((k) => [`n_${k}`, `avg_${k}`, `med_${k}`])], ['ios', 'android', 'all'].map((p) => [p, ...ks.flatMap((k) => { const [n, a, m] = at[p], x = { '7d': 1, '30d': 4, '90d': 12 }[k] || 1; return [n * x, a, m]; })]));
+  }
   if (q.includes('as gfx_level')) {
     // Each player once: the window's new players, at the level they settled on.
     const rows = [];

@@ -1,7 +1,7 @@
 {
   "_": "The averages the dashboard sets a game's own numbers beside, each with where it comes from. The comparison is a game launched with no marketing wherever a figure for one exists; where none does, the row says whose average it is. Rates are shares (0.267 is 26.7%), times are seconds. Update a number only with its source. Apple's and Google's peer percentiles come from signed-in consoles, so they are kept in the database (the manual.apple_peers and manual.google_peers facts), not here; an entry's peers_where, peers_source and peers_url say whose they are. An entry's ios or android block replaces its fields on that platform's view; a figure published for both platforms together serves both.",
   "downloads_month": {
-    "label": "Total downloads",
+    "label": "Downloads, first 30 days",
     "what": "First downloads in a game's first month on one store",
     "mid": 50, "low": 30, "high": 120,
     "where": "The median of nine games launched in 2026 with no marketing, as their makers reported them; the middle of the nine ran 30 to 120, and two passed 500. One solo developer's zero-marketing app got 97 (habitdoom.com).",

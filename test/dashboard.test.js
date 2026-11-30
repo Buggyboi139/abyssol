@@ -247,7 +247,7 @@ test('today, the listing, ranks, downloads, stories and benchmarks come on one c
 
   // Against the average: every row has an average or a usual range, how ours is worked out, and where the average comes from.
   const rows = pt.extras.benchmarks.rows;
-  expect(rows.map((r) => r.id)).toEqual(['downloads_month', 'store_conversion', 'page_to_download', 'search_clicks', 'd1', 'd7', 'd30', 'session_length', 'paying_players', 'revenue_month']);
+  expect(rows.map((r) => r.id)).toEqual(['downloads_month', 'store_conversion', 'page_to_download', 'search_clicks', 'd1', 'd7', 'd30', 'session_length', 'playtime', 'paying_players', 'revenue_month']);
   expect(pt.extras.benchmarks.groups).toEqual(['Getting found', 'Playing', 'Paying']);
   for (const r of rows) {
     expect(r.average != null || (r.low != null && r.high != null)).toBe(true); expect(r.where.length).toBeGreaterThan(20); expect(r.url).toMatch(/^https:\/\//);
@@ -414,6 +414,10 @@ test('without sales reports the App Store\'s analytics downloads stand in, and t
   expect(row(byHand, 'd1').how).toContain('GameAnalytics, read 2026-01-02'); expect(row(byHand, 'd1').note).toContain('Fewer than 100 players');
   expect(row(byHand, 'd7').need).toBe('No players 7 days old yet');
   expect(row(byHand, 'session_length')).toMatchObject({ value: 600, format: 'mins' }); expect(row(byHand, 'playtime').value).toBe(1200);
+  // Once PostHog counts players, play time a day is ours from it, worked out again with every sync; the hand read gives way.
+  const synced = buildGame({ ...raw({ 'posthog.dau': 10, 'posthog.play_secs': 4500 }), facts: { 'manual.gameanalytics': { value: hand, at: now } } }, { range: '30d', now });
+  expect(row(synced, 'playtime')).toMatchObject({ value: 450, format: 'mins' }); expect(row(synced, 'playtime').how).toContain('player-days');
+  expect(row(synced, 'playtime').how).toMatch(/· PostHog$/);
   expect(byHand.charts.retention).toMatchObject({ source: 'GameAnalytics, read 2026-01-02' }); expect(byHand.charts.retention.points.map((p) => p.day)).toEqual([0, 1]);
   // Apple's peer percentiles, kept as a fact, take the place of the published average.
   expect(row(an, 'store_conversion')).toMatchObject({ percentiles: false, average: 0.011 }); expect(row(an, 'proceeds_per_payer')).toBeUndefined();

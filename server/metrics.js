@@ -550,7 +550,7 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
       verdict: v < q.p25 ? 'Below the 25th percentile' : v < q.p50 ? 'Between the 25th and 50th percentile' : v < q.p75 ? 'Between the 50th and 75th percentile' : 'Above the 75th percentile',
       tone: lower ? (v > q.p75 ? 'bad' : v > q.p50 ? 'flat' : 'good') : v < q.p25 ? 'bad' : v < q.p50 ? 'flat' : 'good',
     });
-    // Android's own figures for Play's rows, defined as Play defines them (support.google.com/googleplay/android-developer/
+    // Android's own figures for Play's rows (and play time a day on every platform), defined as Play defines them (support.google.com/googleplay/android-developer/
     // answer/9859173) and counted from launch day: Play Console's figure for the game takes in the closed test before it,
     // so ours comes first. A daily row is over the days PostHog counted players since launch; a monthly row waits for a
     // month since launch (MONTH days); players lost is Google's own daily counts. Revenue, purchases and buyers are RevenueCat's.
@@ -704,7 +704,10 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     else if (ph?.sessions > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: ph.avg_secs, how: `The average of ${int(ph.sessions)} sessions, ${span}; the median is ${(ph.median_secs / 60).toFixed(1)} min · PostHog`, note: ph.sessions < 100 ? 'Fewer than 100 sessions: read it loosely.' : null });
     else if (S?.secs > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: S.secs, how: `${int(S.sessions)} sessions · ${readOn}`, note: S.note || null });
     else { const secs = rate(sums('apple.session_seconds'), sums('apple.sessions')); add('Playing', 'session_length', bench.session_length, { format: 'mins', value: secs, how: `${int(sums('apple.sessions') || 0)} sessions from players who share usage with Apple, ${span}`, need: 'Needs session lengths' }); }
-    if (!playOnly && S?.per_player_day_secs > 0) add('Playing', 'playtime', bench.playtime, { format: 'mins', value: S.per_player_day_secs, how: `${int(S.player_days)} days of play, ${(S.sessions / S.player_days).toFixed(1)} sessions each · ${readOn}`, note: S.note || null });
+    // Play time a day off the App Store is PostHog's, as Android's is, so it moves with every sync; the GameAnalytics read only where PostHog has none.
+    const ownPlay = playOnly ? null : androidOwn().playtime;
+    if (ownPlay) add('Playing', 'playtime', bench.playtime, { format: 'mins', ...ownPlay });
+    else if (!playOnly && S?.per_player_day_secs > 0) add('Playing', 'playtime', bench.playtime, { format: 'mins', value: S.per_player_day_secs, how: `${int(S.player_days)} days of play, ${(S.sessions / S.player_days).toFixed(1)} sessions each · ${readOn}`, note: S.note || null });
     // Rows only Google measures, the game's figure and its peers read from Play Console together, so both share one
     // definition. The game's own counts only days since launch (closed-test players before it would count otherwise).
     // Ours first, worked out from what we sync (own[id]); Play Console's figure for the game only where we have none

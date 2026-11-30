@@ -307,8 +307,39 @@ function ranksPanel(c) {
   });
 }
 
+// The benchmarks' own range, 7 or 30 days, apart from the page's: kept on this device. The range the page isn't on is
+// fetched once a load and kept until the next.
+const BENCH_RANGES = [['7d', '7 days'], ['30d', '30 days']], benchCache = new Map();
+let benchRange = (() => { try { return localStorage.getItem('abyssol.bench'); } catch { return null; } })();
+if (!BENCH_RANGES.some(([id]) => id === benchRange)) benchRange = '30d';
+
+/** The benchmarks panel with its 7-day / 30-day switch: the page's own figures when the ranges agree, else fetched. */
+function benchPanel(fromPage) {
+  const el = h('section', { class: 'panel wide' }), key = (r) => `${state.view}|${state.platform}|${r}`;
+  benchCache.set(key(state.range), fromPage);
+  const paint = () => {
+    if (openInfo && el.contains(openInfo.btn)) closeInfo();
+    const toggle = h('div', { class: 'seg', role: 'group', 'aria-label': 'Benchmark range' }, BENCH_RANGES.map(([id, text]) => h('button', {
+      type: 'button', class: id === benchRange ? 'on' : '', 'aria-pressed': String(id === benchRange),
+      onclick: () => { if (id === benchRange) return; benchRange = id; try { localStorage.setItem('abyssol.bench', id); } catch { /* private mode */ } paint(); },
+    }, text)));
+    const k = key(benchRange), b = benchCache.get(k);
+    if (b) return el.replaceChildren(...benchBody(b, toggle));
+    el.replaceChildren(...benchBody(null, toggle, b === null ? 'No figures for this range yet.' : 'Loading…'));
+    if (b === undefined) {
+      const seq = state.seq; benchCache.set(k, false);
+      const keep = (v) => { if (seq === state.seq) benchCache.set(k, v); };
+      api.game(state.view, benchRange, state.platform).then((body) => keep(body.extras?.benchmarks || null), (e) => keep({ error: explain(e) }))
+        .then(() => { if (el.isConnected) paint(); });
+    }
+  };
+  paint();
+  return el;
+}
+
 /** A game's own numbers beside the average: the number, a bar for it on a track with a tick at the average and a band for the usual range, and a short verdict. The reasoning is behind each row's info button. */
-function benchPanel(b) {
+function benchBody(b, toggle, wait) {
+  if (b?.error) { wait = b.error; b = null; }
   const f = (v, r) => fmt(v, r.format);
   const row = (r) => {
     const top = Math.max(r.value || 0, r.average || 0, r.high || 0, r.top || 0) * 1.12 || 1, pct = (v) => Math.max(0, Math.min(100, (v / top) * 100)), at = (v) => `${pct(v).toFixed(2)}%`;
@@ -336,13 +367,14 @@ function benchPanel(b) {
       h('div', { class: 'bench-pill' }, r.short ? tag(r.short, r.tone || 'flat') : h('span', { class: 'bench-need' }, r.need || 'No figure yet')),
       about);
   };
-  const groups = b.groups?.length ? b.groups : [null];
   const key = h('ul', { class: 'legend' }, [['bullet-bar', 'Ours'], ['bullet-tick', 'Average'], ['bullet-band', 'Usual range']].map(([c, label]) => h('li', null, h('span', { class: `key ${c}` }), label)));
-  return h('section', { class: 'panel wide' },
-    panelHead('Against the average', info('Against the average',
-      say('Each row sets the game’s own number beside the average for a launch like it: a game released with no marketing wherever a figure for one exists.'),
-      say('The bar is ours, the tick is the average, and the band is the usual range. Each row’s button says how ours is worked out and where the average comes from.')), key),
-    groups.map((g) => [g && h('h3', { class: 'bench-group' }, g), h('ul', { class: 'benches' }, b.rows.filter((r) => !g || r.group === g).map(row))]));
+  const head = panelHead('Against the average', info('Against the average',
+    say('Each row sets the game’s own number beside the average for a launch like it: a game released with no marketing wherever a figure for one exists.'),
+    say('The bar is ours, the tick is the average, and the band is the usual range. Each row’s button says how ours is worked out and where the average comes from.'),
+    say('Ours is worked out over the last 7 or 30 days, whichever the switch is on, from the latest sync. Rows that are monthly by definition stay on the last 30 days.')), toggle, key);
+  if (!b) return [head, h('p', { class: 'bench-wait' }, wait)];
+  const groups = b.groups?.length ? b.groups : [null];
+  return [head, ...groups.flatMap((g) => [g && h('h3', { class: 'bench-group' }, g), h('ul', { class: 'benches' }, b.rows.filter((r) => !g || r.group === g).map(row))]).filter(Boolean)];
 }
 
 /** Seconds as a short token: 4.2s, 12m, 1.5h. */
@@ -578,7 +610,7 @@ function paintMain() {
 
 async function load() {
   const seq = ++state.seq;
-  state.loading = true; state.error = null;
+  state.loading = true; state.error = null; benchCache.clear();
   paintChrome();
   // What is on screen stays, dimmed, until the new numbers arrive.
   if (state.data?.view === state.view) main.classList.add('refetching'); else paintMain();

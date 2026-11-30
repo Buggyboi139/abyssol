@@ -629,7 +629,7 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     };
     const needApple = 'Needs App Store Connect analytics';
 
-    // Total downloads: actual real downloads in the first 30 days (never extrapolated to a fictional pace).
+    // Downloads, first 30 days: actual real downloads in the first 30 days (never extrapolated to a fictional pace).
     if (downloads) {
       const total = (xs) => xs.reduce((x, v) => x + v, 0), month = downloads.daily.slice(0, 30).filter((v) => v != null);
       const pastMonth = downloads.days_live > 30;

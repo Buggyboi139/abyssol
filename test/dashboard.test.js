@@ -381,7 +381,7 @@ test('without sales reports the App Store\'s analytics downloads stand in, and t
   expect(row(uniq, 'search_clicks').value).toBeCloseTo(3 / 30, 9);
   // The share of a day's players who had played before is not day 1 retention, and no longer stands in for it.
   expect(row(buildGame(raw({ 'revenuecat.returning_customers': 6, 'revenuecat.active_customers': 10 }), { range: '30d', now }), 'd1')).toMatchObject({ value: null, need: 'Needs PostHog' });
-  // Total downloads in Against the average uses the real download total, never a 30-day pace projection.
+  // Downloads, first 30 days, in Against the average uses the real download total, never a 30-day pace projection.
   const youngGame = { slug: 'g', display_name: 'G', status: 'live', config: { genre: 'simulation', platforms: { ios: { status: 'live', launched: addDays(to, -18) } } } };
   const youngDays = dates(addDays(to, -18), addDays(to, -2)); // 17 official Apple days, 2 unposted tail days
   const youngRaw = {

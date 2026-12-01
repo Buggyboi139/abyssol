@@ -5,6 +5,7 @@ import './style.css';
 import { api, Unauthorized, explain } from './api.js';
 import { fmt, day, moment, time, ago, deltaText, clockIn, dateOf } from './format.js';
 import { startWorker, openNotifications } from './push.js';
+import { cell, table as mdTable, about as mdAbout, emptyLine, blocks, pageMarkdown, copyText } from './markdown.js';
 import { destroyCharts, dayBars, stackedDayBars, dayLines, retentionCurve, sideBars, hourLines, growthLine, rankScatter, sparkline, colorOf, SERIES } from './charts.js';
 
 const RANGES = [['7d', '7D'], ['30d', '30D'], ['90d', '90D']];
@@ -99,6 +100,7 @@ function info(label, ...content) {
     openInfo = { btn, pop }; btn.setAttribute('aria-expanded', 'true'); btn.setAttribute('aria-controls', id);
     placeInfo();
   } }, icon('info'));
+  btn.mdKids = kids;
   return btn;
 }
 document.addEventListener('click', (e) => { if (openInfo && !openInfo.pop.contains(e.target)) closeInfo(); });
@@ -111,10 +113,10 @@ const say = (text) => (text ? h('p', null, text) : null);
 const fact = (k, v) => (v == null || v === '' || v === false ? null : h('div', { class: 'pop-row' }, h('span', { class: 'pop-k' }, k), h('span', { class: 'pop-v' }, v)));
 
 /** A change against the period before, as a tinted chip: "+14%", "−2.1 pp". Nothing when there is no period to compare. */
+const deltaWords = (d) => (d.unit === 'new' ? 'New' : d.dir === 0 ? 'No change' : d.unit === 'pp' ? `${d.dir > 0 ? '+' : '−'}${Math.abs(d.value).toFixed(1)} pp` : `${d.dir > 0 ? '+' : '−'}${deltaText(d)}`);
 function delta(d, days) {
   if (!d) return null;
-  const tone = d.good == null ? 'flat' : d.good ? 'good' : 'bad', sign = d.dir > 0 ? '+' : '−';
-  const text = d.unit === 'new' ? 'New' : d.dir === 0 ? 'No change' : d.unit === 'pp' ? `${sign}${Math.abs(d.value).toFixed(1)} pp` : `${sign}${deltaText(d)}`;
+  const tone = d.good == null ? 'flat' : d.good ? 'good' : 'bad', text = deltaWords(d);
   return h('span', { class: `tag tag-${tone}`, title: `Against the ${days} days before` }, icon(d.dir > 0 ? 'up' : d.dir < 0 ? 'down' : 'flat'), text);
 }
 
@@ -132,6 +134,18 @@ function kpiCard(k, days) {
   if (k.spark) card.append(sparkline(k.spark));
   return card;
 }
+
+// ---- Markdown: what the Copy button puts on the clipboard. A panel's `md` gives its own part. ----
+const withMd = (el, md) => { if (el) el.md = md; return el; };
+const kpisMd = (list, days) => mdTable(['Metric', 'Value', `Change vs the ${days} days before`, 'Detail', 'Source'], list.map((k) => [
+  k.label, k.value == null ? `— (${[k.empty?.badge, k.empty?.text].filter(Boolean).join(': ')})` : kpiValue(k),
+  k.id !== 'live' && k.delta ? deltaWords(k.delta) : '', (k.sub || []).map((x) => `${fmt(x.value, x.format)} ${x.label}`).join(' · '), k.source]));
+/** The stat tiles and pill rows a panel shows, read back off the page. */
+const statsMd = (el) => mdTable(['', 'Value', 'Detail'], [...el.querySelectorAll('.tstat, .stat, .tile')].map((t) => [
+  t.querySelector('.stat-label, .tile-label'), t.querySelector('.stat-value, .tile-value'), t.querySelector('.stat-sub')?.textContent || '']));
+const pillsMd = (el) => { const rows = [...el.querySelectorAll('.pgroup')].map((g) => `- **${cell(g.querySelector('.pgroup-k'))}:** ${[...g.children].slice(1).map(cell).join(', ')}`); return rows.length ? rows.join('\n') : null; };
+/** Gives a panel of tiles and pills its Markdown: its title, what its info button says, and what it shows. */
+const mdPanel = (el, title, btn, ...more) => withMd(el, () => blocks(`## ${title}`, mdAbout(btn), statsMd(el), pillsMd(el), more.map((f) => (typeof f === 'function' ? f() : f))));
 
 /** A canvas in a box of a set height. The chart is drawn once the box is on the page. */
 function chartBox(height, label, draw) {
@@ -154,10 +168,11 @@ const legend = (items) => h('ul', { class: 'legend' }, items.map((it) => { const
 const panelHead = (title, about, ...kids) => h('header', { class: 'panel-head' }, h('h2', null, title), kids, h('span', { class: 'spacer' }), about);
 
 /** A titled box holding a chart, with a table of the same numbers behind a button. `source` and `about` go behind the info button. */
-function panel({ title, source, about, wide, items, empty, table, body }) {
-  const content = h('div', { class: 'panel-body' });
-  const head = panelHead(title, !empty && info(title, fact('Source', source), about), items && !empty && legend(items));
+function panel({ title, source, about, wide, items, empty, table, body, extra }) {
+  const content = h('div', { class: 'panel-body' }), aboutBtn = !empty && info(title, fact('Source', source), about);
+  const head = panelHead(title, aboutBtn, items && !empty && legend(items));
   const section = h('section', { class: `panel${wide ? ' wide' : ''}` }, head, content);
+  section.md = () => blocks(`## ${title}`, mdAbout(aboutBtn), empty ? emptyLine(empty) : [extra?.(), table && (({ columns, rows }) => mdTable(columns, rows))(table())]);
   if (empty) { content.append(emptyState(empty)); return section; }
   const chartView = h('div', { class: 'chart-view' }, body());
   content.append(chartView);
@@ -205,7 +220,7 @@ function todayPanel(t, clock) {
     fact('Day started', clockIn(t.day_started, clock.zone)), fact('As of', time(t.as_of)), fact('Source', t.source), t.all_time && fact('All time', t.all_time.source),
     t.testers_out > 0 && fact('Left out', `${n(t.testers_out)} ${t.testers_out === 1 ? 'tester' : 'testers and test accounts'}`),
     say('New is every first launch. Active and Returning come from whichever source saw more players. The 24h figures are the last 24 hours, not the calendar day.'));
-  return h('section', { class: 'panel wide today' },
+  return mdPanel(h('section', { class: 'panel wide today' },
     panelHead('Today so far', about),
     h('div', { class: 'tstats' },
       tile('New', n(t.now.new), `24h · ${n(d24.new)}`), tile('Active', n(t.now.active), `24h · ${n(d24.active)}`), tile('Returning', n(t.now.returning), `24h · ${n(d24.returning)}`),
@@ -215,7 +230,7 @@ function todayPanel(t, clock) {
       pills('Countries', (t.countries || []).slice(0, 8).map((c) => h('span', { class: 'tag', title: c.new ? `${c.new} new` : null }, h('b', null, c.cc), ` ${n(c.active)}`))),
       pills('Versions', (t.versions || []).map((v) => h('span', { class: 'tag' }, h('b', null, v.version), ` ×${n(v.active)}`))),
       t.store && pills('Store', [t.store.version && tag(`${t.store.version} live`, 'good', 'dot'), ...t.store.pending.map((p) => tag(`${p.version} ${p.label.toLowerCase()}`, 'warn', 'half'))]),
-      t.rating?.count > 0 && pills('Rating', [h('span', { class: 'tag' }, h('b', null, t.rating.value == null ? '—' : t.rating.value.toFixed(1)), ` ★ (${n(t.rating.count)})`), t.rating.change > 0 && tag(`+${t.rating.change} new`, 'good')])));
+      t.rating?.count > 0 && pills('Rating', [h('span', { class: 'tag' }, h('b', null, t.rating.value == null ? '—' : t.rating.value.toFixed(1)), ` ★ (${n(t.rating.count)})`), t.rating.change > 0 && tag(`+${t.rating.change} new`, 'good')]))), 'Today so far', about);
 }
 
 /** New, active, and returning players a day, beside the store's own first downloads. */
@@ -232,6 +247,7 @@ function playersPanel(c) {
 function downloadsPanel(c) {
   return panel({
     title: 'Downloads since launch', empty: c.empty, source: c.source, about: [c.launched && fact('Launched', day(c.launched)), say(c.note)],
+    extra: () => mdTable(['', 'Downloads'], [['All time', `${fmt(c.total, 'int')} (${c.days_live} days)`], ['Today', fmt(c.today, 'int')], ['Yesterday', fmt(c.yesterday, 'int')], ...c.marks.filter((m) => m.day > 1).slice(-3).map((m) => [`Day ${m.day}`, fmt(m.value, 'int')])]),
     table: () => ({ columns: ['Day', 'That day', 'In all'], rows: c.dates.map((d, i) => [day(d), fmt(c.daily[i], 'int'), fmt(c.cumulative[i], 'int')]).reverse() }),
     body: () => [
       h('div', { class: 'stats tight' }, stat('All time', fmt(c.total, 'int'), `${c.days_live} days`), stat('Today', fmt(c.today, 'int')), stat('Yesterday', fmt(c.yesterday, 'int')),
@@ -247,7 +263,7 @@ const stars = (n) => h('span', { class: 'stars', role: 'img', 'aria-label': `${n
 function listingPanel(l) {
   const about = info('Store listing', fact('Source', l.store), fact('Checked', ago(l.checked_at)), fact('Storefronts', l.storefronts.join(', ')),
     say('Ratings are added up over these storefronts.'), !l.connected && say('Written reviews need App Store Connect.'));
-  return h('section', { class: 'panel' },
+  return mdPanel(h('section', { class: 'panel' },
     panelHead('Store listing', about),
     h('div', { class: 'stats tight' },
       stat('Rating', l.rating == null ? '—' : l.rating.toFixed(2), l.rating == null ? null : stars(l.rating)),
@@ -259,7 +275,8 @@ function listingPanel(l) {
       pills('Waiting', l.pending.map((p) => tag(`${p.version} ${p.label.toLowerCase()}${p.release === 'manual' ? ' · manual' : p.release === 'scheduled' ? ' · scheduled' : ''}`, 'warn', 'half')))),
     l.reviews?.length ? h('ul', { class: 'reviews' }, l.reviews.slice(0, 6).map((r) => h('li', null,
       h('div', { class: 'review-top' }, stars(r.rating), h('strong', null, r.title), h('span', { class: 'src' }, `${r.territory} · ${dateOf(r.at)}`)),
-      h('p', null, r.body)))) : null);
+      h('p', null, r.body)))) : null), 'Store listing', about,
+  () => (l.reviews?.length ? ['### Reviews', l.reviews.slice(0, 6).map((r) => `- ${'★'.repeat(Math.round(r.rating))}${'☆'.repeat(5 - Math.round(r.rating))} **${cell(r.title)}** (${r.territory} · ${dateOf(r.at)}): ${cell(r.body)}`).join('\n')] : null));
 }
 
 function ranksPanel(c) {
@@ -334,7 +351,21 @@ function benchPanel(fromPage) {
     }
   };
   paint();
+  el.md = () => benchMd(benchCache.get(key(benchRange)));
   return el;
+}
+
+/** The benchmarks as Markdown, a table a group. */
+function benchMd(b) {
+  const title = `## Against the average, last ${benchRange === '7d' ? '7' : '30'} days`;
+  if (!b || b.error) return blocks(title, `_${b?.error || 'Not loaded yet.'}_`);
+  const f = (v, r) => (v == null ? '' : fmt(v, r.format));
+  const rows = (list) => mdTable(['Metric', 'Ours', 'Average', 'Usual range', 'Verdict', 'How ours is worked out', 'Compared with'], list.map((r) => [
+    r.label, r.value == null ? '—' : f(r.value, r), r.average == null ? '' : `${f(r.average, r)}${r.percentiles ? ' (median)' : ''}`,
+    r.low != null && r.high != null ? `${f(r.low, r)} to ${f(r.high, r)}` : r.high != null ? `top quarter ${f(r.high, r)}` : '',
+    r.short || r.need || 'No figure yet', [r.how, r.note].filter(Boolean).join(' — '), r.peer_group]));
+  const groups = b.groups?.length ? b.groups : [null];
+  return blocks(title, groups.map((g) => [g && `### ${g}`, rows(b.rows.filter((r) => !g || r.group === g))]));
 }
 
 /** A game's own numbers beside the average: the number, a bar for it on a track with a tick at the average and a band for the usual range, and a short verdict. The reasoning is behind each row's info button. */
@@ -415,21 +446,21 @@ function projectedPanel(p) {
     fact('Downloads pace', p.dl_basis),
     fact('Revenue pace', p.rev_basis),
     say('Straight-line estimates based on completed days (today in progress is left out). Actuals remain unchanged above.'));
-  return h('section', { class: 'panel wide' },
+  return mdPanel(h('section', { class: 'panel wide' },
     panelHead('Projected', about, tag('Projected', 'warn', 'clock')),
     h('div', { class: 'tstats' }, p.tiles.map((t) => h('div', { class: 'tstat' },
       h('div', { class: 'stat-label' }, t.label),
       h('div', { class: 'stat-value' }, fmt(t.value, t.format)),
-      t.sub && h('div', { class: 'stat-sub' }, t.sub)))));
+      t.sub && h('div', { class: 'stat-sub' }, t.sub))))), 'Projected (straight-line estimates)', about);
 }
 
 /** What each of the last day's players did, the most recent first. */
 function storiesPanel(s) {
   const about = info('What players did', fact('Source', 'PostHog'), fact('Players', `${s.players.length}${s.players.length >= s.limit ? ' most recent' : ''}`), fact('As of', time(s.as_of)),
     say('One row a player, the most recent first. The bar is how far through the first-time steps they got. The tag at the right is a one-way hash of the analytics id.'));
-  return h('section', { class: 'panel wide' },
-    panelHead('What players did, last 24 hours', about),
-    h('ul', { class: 'stories' }, s.players.map((p) => storyRow(p, s.ftue_steps))));
+  const list = h('ul', { class: 'stories' }, s.players.map((p) => storyRow(p, s.ftue_steps)));
+  return withMd(h('section', { class: 'panel wide' }, panelHead('What players did, last 24 hours', about), list),
+    () => blocks('## What players did, last 24 hours', mdAbout(about), [...list.children].map((li) => `- ${[...li.children].map(cell).join(' · ')}`).join('\n')));
 }
 
 function retentionPanel(c) {
@@ -475,9 +506,10 @@ function syncBadge(s) {
     h('div', { class: 'sync-when' }, s.last_ok ? h('time', { datetime: s.last_ok, title: moment(s.last_ok) }, ago(s.last_ok)) : '—'),
     s.state === 'error' && s.message && h('div', { class: 'sync-msg' }, s.message));
 }
-const syncPanel = (sync) => h('section', { class: 'panel wide' },
+const syncMd = (sync) => mdTable(['Source', 'State', 'Last pull', 'Message'], sync.map((s) => [s.label, s.word, s.last_ok ? `${moment(s.last_ok)} (${ago(s.last_ok)})` : '—', s.state === 'error' ? s.message : '']));
+const syncPanel = (sync) => withMd(h('section', { class: 'panel wide' },
   panelHead('Source sync health', info('Source sync health', say('Each source and when its last pull finished. Hover a badge for the exact time.'), say('RevenueCat, PostHog and the listing are pulled hourly; the stores twice a day.'))),
-  h('ul', { class: 'syncs' }, sync.map(syncBadge)));
+  h('ul', { class: 'syncs' }, sync.map(syncBadge))), () => blocks('## Source sync health', syncMd(sync)));
 
 // ---------------------------------------------------------------------------
 // Views
@@ -486,7 +518,7 @@ const syncPanel = (sync) => h('section', { class: 'panel wide' },
 function gameView(v) {
   const x = v.extras, out = [
     v.today && todayPanel(v.today, v.clock),
-    h('div', { class: 'kpis' }, v.kpis.map((k) => kpiCard(k, v.days))),
+    withMd(h('div', { class: 'kpis' }, v.kpis.map((k) => kpiCard(k, v.days))), () => blocks('## Key numbers', kpisMd(v.kpis, v.days))),
     h('div', { class: 'grid' },
       playersPanel(v.charts.players), downloadsPanel(v.charts.downloads), x.listing ? listingPanel(x.listing) : ranksPanel(v.charts.ranks),
       x.listing && ranksPanel(v.charts.ranks), x.listing && retentionPanel(v.charts.retention),
@@ -514,8 +546,8 @@ function gameView(v) {
       columns: [what, 'Visitors', 'Installs', 'Conversion'], cells: (r) => [r.name, fmt(r.visitors, 'int'), fmt(r.installs, 'int'), r.rate == null ? '—' : fmt(r.rate, 'pct')],
     }));
   }
-  if (x.community) more.push(h('section', { class: 'panel' }, panelHead(x.community.label, info(x.community.label, fact('Source', 'Game database'))), tiles(x.community.tiles)));
-  if (x.more) more.push(h('section', { class: 'panel' }, panelHead('More numbers', info('More numbers', x.more.map((t) => fact(t.label, t.source)))), tiles(x.more)));
+  if (x.community) { const about = info(x.community.label, fact('Source', 'Game database')); more.push(mdPanel(h('section', { class: 'panel' }, panelHead(x.community.label, about), tiles(x.community.tiles)), x.community.label, about)); }
+  if (x.more) { const about = info('More numbers', x.more.map((t) => fact(t.label, t.source))); more.push(mdPanel(h('section', { class: 'panel' }, panelHead('More numbers', about), tiles(x.more)), 'More numbers', about)); }
   if (more.length) out.push(h('div', { class: 'grid' }, more));
   return out;
 }
@@ -534,17 +566,20 @@ function gameCard(g, days, index) {
 function overviewView(o) {
   const c = o.revenue_by_game, color = (slug) => SERIES[Math.max(0, o.nav.findIndex((g) => g.slug === slug)) % SERIES.length];
   return [
-    h('div', { class: 'kpis kpis-4' }, o.totals.map((k) => kpiCard(k, o.days))),
+    withMd(h('div', { class: 'kpis kpis-4' }, o.totals.map((k) => kpiCard(k, o.days))), () => blocks('## Totals', kpisMd(o.totals, o.days))),
     h('div', { class: 'grid' }, panel({
       title: 'Daily revenue by game', source: 'RevenueCat', wide: true, empty: c.empty, items: c.series?.map((s) => ({ label: s.label, color: color(s.slug) })),
       table: () => ({ columns: ['Day', ...c.series.map((s) => s.label)], rows: c.dates.map((d, i) => [day(d), ...c.series.map((s) => fmt(s.values[i], 'usd'))]).reverse() }),
       body: () => h('div', { class: 'quiet-host' }, chartBox(240, 'Revenue each day, by game', (cv) => stackedDayBars(cv, { dates: c.dates, format: 'usd', series: c.series.map((s) => ({ ...s, color: color(s.slug) })) })), c.quiet && h('div', { class: 'quiet-note' }, c.quiet)),
     })),
-    h('div', { class: 'games' }, o.games.map((g, i) => gameCard(g, o.days, i))),
-    h('section', { class: 'panel' }, h('header', { class: 'panel-head' }, h('h2', null, 'Source sync health')),
+    withMd(h('div', { class: 'games' }, o.games.map((g, i) => gameCard(g, o.days, i))), () => blocks('## Games', o.games.map((g) => [
+      `### ${g.game.name} (${g.game.status_label})`, `iOS: ${g.game.platforms.ios.label} · Android: ${g.game.platforms.android.label}`,
+      g.has_data ? kpisMd(g.kpis, o.days) : `_${g.state_label}: no live data yet_`]))),
+    withMd(h('section', { class: 'panel' }, h('header', { class: 'panel-head' }, h('h2', null, 'Source sync health')),
       h('div', { class: 'table-wrap' }, h('table', { class: 'data matrix' },
         h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Game'), o.sources.map((s) => h('th', { scope: 'col' }, s.label)))),
         h('tbody', null, o.games.map((g) => h('tr', null, h('th', { scope: 'row' }, g.game.name), g.sync.map((s) => h('td', { class: `sync-${s.state}`, title: s.message || null }, h('span', { class: 'cell' }, icon(SYNC_ICON[s.state]), s.word), h('span', { class: 'cell-when' }, s.last_ok ? h('time', { datetime: s.last_ok, title: moment(s.last_ok) }, ago(s.last_ok)) : ''))))))))),
+    () => blocks('## Source sync health', mdTable(['Game', ...o.sources.map((s) => s.label)], o.games.map((g) => [g.game.name, ...g.sync.map((s) => (s.last_ok ? `${s.word}, ${ago(s.last_ok)}` : s.word))])))),
   ];
 }
 
@@ -589,9 +624,24 @@ function paintChrome() {
       h('span', { class: 'updated', 'aria-live': 'polite' }, state.loading ? 'Loading…' : shown ? `Updated ${time(shown.generated_at)}` : ''),
       shown && !state.loading && info('These numbers', fact('Days are', shown.clock?.name || 'UTC'), fact('Read at', moment(shown.generated_at)),
         say('The page reads again every ten minutes while it is in front. The sources are pulled hourly, the stores twice a day.')),
+      shown && h('button', { class: 'ghost', type: 'button', title: 'Copy everything on this page as Markdown', onclick: copyPage }, 'Copy'),
       h('button', { class: 'ghost', type: 'button', onclick: () => load(), disabled: state.loading }, 'Refresh')),
   ].filter(Boolean));
   if (openInfo && !openInfo.btn.isConnected) closeInfo();
+}
+
+/** Copies the page as Markdown, and says so on the button for a moment. */
+async function copyPage(e) {
+  const btn = e.currentTarget, body = state.data?.body;
+  if (!body) return;
+  const game = state.nav.find((g) => g.slug === state.view);
+  const range = { '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days' }[state.range];
+  const title = state.view === 'overview' ? 'Abyssol overview' : game?.name || body.game?.name || state.view;
+  const lines = [`**Range:** ${range}${state.view !== 'overview' ? ` · **Platform:** ${PLATFORMS.find(([id]) => id === state.platform)[1]}` : ''}`,
+    body.generated_at && `**Read at:** ${moment(body.generated_at)}${body.clock?.name ? ` · **Days are:** ${body.clock.name}` : ''}`];
+  const ok = await copyText(pageMarkdown(main, title, lines));
+  btn.textContent = ok ? 'Copied' : 'Copy failed';
+  clearTimeout(btn.reset); btn.reset = setTimeout(() => { if (btn.isConnected) btn.textContent = 'Copy'; }, 1600);
 }
 
 function paintMain() {

@@ -254,17 +254,18 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     }
     return size ? { rate: paying / size, paying, size, young: false } : null;
   };
-  // A game too new to have anyone 7 days old: everyone who has bought over everyone who has played, until it does.
+  // Everyone who has bought over everyone who has played, all time, from RevenueCat's live count: a purchase counts
+  // the moment it is made, however new the player. The 7-day cohorts stand in only where there is no live count.
   const rcLive = raw.facts?.['revenuecat.live']?.value?.[platform] || null;
-  const young = rcLive?.matured === 0 && rcLive.customers > 0 ? { rate: (rcLive.unique_payers || 0) / rcLive.customers, paying: rcLive.unique_payers || 0, size: rcLive.customers, young: true } : null;
-  const conv = paid7() || young, convPrev = paid7(n);
+  const young = rcLive?.customers > 0 ? { rate: (rcLive.unique_payers || 0) / rcLive.customers, paying: rcLive.unique_payers || 0, size: rcLive.customers, young: true } : null;
+  const conv = young || paid7(), convPrev = paid7(n);
   kpis.push({
     id: 'conversion', label: 'Conversion rate', format: 'pct', value: conv?.rate ?? null,
     delta: conv && !conv.young && convPrev ? change(conv.rate, convPrev.rate, prevLive, { pp: true }) : null,
-    sub: conv ? [{ label: 'paying', value: conv.paying, format: 'int' }, { label: conv.young ? 'players so far' : 'players at day 7', value: conv.size, format: 'int' }] : [],
+    sub: conv ? [{ label: 'paying', value: conv.paying, format: 'int' }, { label: conv.young ? 'players, all time' : 'players at day 7', value: conv.size, format: 'int' }] : [],
     source: 'RevenueCat',
     rule: conv?.young
-      ? 'No player has had 7 days yet, so this is everyone who has bought over everyone who has played, all time. Once players are 7 days old it becomes the share who buy within their first 7 days.'
+      ? 'Everyone who has bought over everyone who has played, all time. A purchase counts the moment it is made, however new the player.'
       : 'Of the players whose seventh day fell in the range, the share who bought within their first 7 days. A player who has not had 7 days yet is left out: they may still buy.',
     spark: null, empty: conv ? null : why(['revenuecat'], 'No players 7 days old in this range'),
   });
@@ -733,7 +734,7 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
 
     // Paying.
     if (!playOnly) add('Paying', 'paying_players', bench.paying_players, conv?.young
-      ? { value: conv.rate, how: `${int(conv.paying)} of ${int(conv.size)} players, all time · RevenueCat`, note: 'No player has had 7 days yet, so every player counts. Once some have, only they do.' }
+      ? { value: conv.rate, how: `${int(conv.paying)} of ${int(conv.size)} players have bought, all time · RevenueCat`, note: conv.size < 1000 ? 'Every player who has ever played counts, and a purchase counts the moment it is made. Under 1,000 players one purchase moves it a lot: read it loosely.' : 'Every player who has ever played counts, and a purchase counts the moment it is made.' }
       : conv ? { value: conv.rate, how: `${int(conv.paying)} of the ${int(conv.size)} players whose seventh day fell in the ${span} bought within their 7 days · RevenueCat`, note: 'A player who has not had 7 days yet is left out: they may still buy.' }
         : { need: rcLive || rcCohorts.size ? 'No players 7 days old in this range' : 'Needs RevenueCat' });
     // Proceeds per paying player: all the range's proceeds over everyone who bought in it, each counted once,

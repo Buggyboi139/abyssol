@@ -280,7 +280,7 @@ test('today, the listing, ranks, downloads, stories and benchmarks come on one c
   const cohort = (d) => conv.rows.find((r) => r.date === d)?.v;
   for (const back of [0, 1, 5]) expect(cohort(addDays(to, -back))).toBe(0);
   for (const back of [9, 20]) expect(cohort(addDays(to, -back))).toBe(['ios', 'android'].reduce((a, p) => a + mockDay('pearl-tide', p, addDays(to, -back)).newUsers, 0));
-  expect(pt.kpis.find((k) => k.id === 'conversion').sub[1].label).toBe('players at day 7');
+  expect(pt.kpis.find((k) => k.id === 'conversion').sub[1].label).toBe('players, all time');
   // Apple's unique counts are stored so store conversion, page-to-download, and search clicks count unique devices.
   expect((await pg.query(`select count(*)::int as n from metrics_daily where metric_key like '%\\_unique'`)).rows[0].n).toBeGreaterThan(0);
 
@@ -692,7 +692,8 @@ test('a buyer on day 5 is credited on a 3-day run, players not yet 7 days old ar
   expect(live.all).toMatchObject({ unique_payers: 3, matured: 3, customers: 5 });
   expect(SYNC_RANGES).toEqual(RANGES);
 
-  // On the page: conversion is the players whose seventh day fell in the range, and proceeds are spread over everyone who bought in it.
+  // On the page: conversion is everyone who has bought over everyone who has played (c's purchase counts at once,
+  // though c is not 7 days old), and proceeds are spread over everyone who bought in the range.
   const from = addDays(today, -6), cohorts = new Map();
   for (const r of res.daily) if (r.platform === 'all' && /^(conv_cohort_size|new_paying_customers)$/.test(r.metric_key)) cohorts.set(r.date, { ...cohorts.get(r.date), [r.metric_key]: r.metric_value });
   const proceeds = res.daily.filter((r) => r.platform === 'all' && r.metric_key === 'proceeds' && r.date >= from).reduce((a, r) => a + r.metric_value, 0);
@@ -703,18 +704,20 @@ test('a buyer on day 5 is credited on a 3-day run, players not yet 7 days old ar
     cohorts_rc: [...cohorts].sort(), facts: { 'revenuecat.live': { value: live, at: now }, 'manual.apple_peers': { value: { proceeds_per_payer: { p25: 1, p50: 2, p75: 4 } }, at: now } }, ...more,
   }, { range: '7d', now });
   const v = view(), conv = v.kpis.find((k) => k.id === 'conversion'), row = (g, id) => g.extras.benchmarks.rows.find((r) => r.id === id);
-  expect(conv.value).toBeCloseTo(0.5, 9); expect(conv.sub).toEqual([{ label: 'paying', value: 1, format: 'int' }, { label: 'players at day 7', value: 2, format: 'int' }]);
-  expect(row(v, 'paying_players').value).toBeCloseTo(0.5, 9);
+  expect(conv.value).toBeCloseTo(3 / 5, 9); expect(conv.sub).toEqual([{ label: 'paying', value: 3, format: 'int' }, { label: 'players, all time', value: 5, format: 'int' }]);
+  expect(row(v, 'paying_players').value).toBeCloseTo(3 / 5, 9); expect(row(v, 'paying_players').how).toBe('3 of 5 players have bought, all time · RevenueCat');
   expect(proceeds).toBeCloseTo(2.1, 9); expect(row(v, 'proceeds_per_payer').value).toBeCloseTo(2.1 / 2, 9); expect(row(v, 'proceeds_per_payer').how).toContain('2 different players');
   // Before the sync has counted them, the row waits: it never falls back to the new players who paid.
   expect(row(view({ facts: { 'manual.apple_peers': { value: { proceeds_per_payer: { p25: 1, p50: 2, p75: 4 } }, at: now } } }), 'proceeds_per_payer')).toMatchObject({ value: null, need: 'Comes with the next RevenueCat sync' });
 
-  // A game with nobody 7 days old yet: everyone who has bought over everyone who has played, and the card says so.
-  const young = view({ cohorts_rc: [], facts: { 'revenuecat.live': { value: { all: { customers: 20, unique_payers: 1, matured: 0, payers_by_range: { '7d': 1 } } }, at: now } } }).kpis.find((k) => k.id === 'conversion');
-  expect(young.value).toBeCloseTo(0.05, 9); expect(young.rule).toContain('all time'); expect(young.sub[1]).toMatchObject({ label: 'players so far', value: 20 }); expect(young.delta).toBeNull();
-  // An older game with nobody whose seventh day fell in the range has no rate, and no all-time stand-in.
+  // One purchase among many players is a fraction of a percent, never zero, and the card says how it counts.
+  const young = view({ facts: { 'revenuecat.live': { value: { all: { customers: 257, unique_payers: 1, matured: 182, payers_by_range: { '7d': 1 } } }, at: now } } }).kpis.find((k) => k.id === 'conversion');
+  expect(young.value).toBeCloseTo(1 / 257, 9); expect(young.rule).toContain('all time'); expect(young.sub[1]).toMatchObject({ label: 'players, all time', value: 257 }); expect(young.delta).toBeNull();
+  // Without RevenueCat's live count, the 7-day cohorts stand in; with none whose seventh day fell in the range, no rate.
   const synced = [{ source: 'revenuecat', last_status: 'ok', last_ok: new Date(now).toISOString(), last_run: new Date(now).toISOString(), last_message: '' }];
-  const none = view({ sync: synced, cohorts_rc: [], facts: { 'revenuecat.live': { value: { all: { customers: 20, unique_payers: 1, matured: 9, payers_by_range: { '7d': 1 } } }, at: now } } }).kpis.find((k) => k.id === 'conversion');
+  const none = view({ sync: synced, cohorts_rc: [], facts: {} }).kpis.find((k) => k.id === 'conversion');
+  const seven = view({ facts: {} }).kpis.find((k) => k.id === 'conversion');
+  expect(seven.value).toBeCloseTo(0.5, 9); expect(seven.sub[1]).toMatchObject({ label: 'players at day 7', value: 2 });
   expect(none.value).toBeNull(); expect(none.empty.badge).toBe('No players 7 days old in this range');
 });
 

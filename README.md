@@ -129,6 +129,7 @@ A source with no secret set is skipped, not failed, and its badge reads
 | `<PREFIX>_REVENUECAT_EXCLUDE` | Hourly | Optional. RevenueCat customer ids or purchase ids to leave out of every number, separated by commas: your own test purchase made in production, for example. Set it with `gh secret set` so the id is never in the repository. |
 | `POSTHOG_PERSONAL_API_KEY` | Hourly | A PostHog personal API key (`phx_...`) with the `query:read` scope, scoped to every game's project. Both games are projects in one organization, so one key covers them. |
 | `PEARL_TIDE_POSTHOG_PROJECT_ID` | Hourly | The PostHog project id for Pearl Tide: `767644`. |
+| `<PREFIX>_POSTHOG_EXCLUDE` | Hourly | Optional. Analytics ids (PostHog distinct ids, comma-separated) of the owner's and household's devices, left out of the exact-day retention cohorts. App Review, TestFlight, Google's pre-launch devices and emulators are left out by `posthog.cohorts` in config/games.json. |
 | `CHILLWATER_POSTHOG_PROJECT_ID` | Hourly | The PostHog project id for Chillwater Lake: `768046`. |
 | `<PREFIX>_POSTHOG_PERSONAL_API_KEY` | Hourly | Optional. A key for one game, for a game whose project is in another PostHog account. |
 | `POSTHOG_HOST` | Hourly | Optional. `https://us.posthog.com` (the default) or `https://eu.posthog.com`. `<PREFIX>_POSTHOG_HOST` sets it for one game. |
@@ -170,7 +171,7 @@ history stays under the old one.
 |---|---|---|---|
 | Store listing | Hourly | The rating and rating count by storefront, the version on sale and any waiting for review, written reviews, and the rank for each search term | iOS is live |
 | RevenueCat | Hourly | Revenue, proceeds, transactions, new, active, and returning players (testers left out), conversion to paying, revenue by product, today so far and the last 24 hours | Any platform is live |
-| PostHog | Hourly | DAU, WAU, sessions, new users, day 1 to day 30 retention, the first-steps funnel, the store funnel, unclean exits, errors, load time, graphics level, and a readable note on what each of the last day's players did | Any platform is live |
+| PostHog | Hourly | DAU, WAU, sessions, new users, exact-day retention cohorts (day 0 to 30), the first-steps funnel, the store funnel, unclean exits, errors, load time, graphics level, and a readable note on what each of the last day's players did | Any platform is live |
 | Game database | Hourly | Player counts from the game's own Supabase project | Any platform is live |
 | App Store Connect | Twice daily | Downloads, redownloads, updates, proceeds, impressions, page views (each also for App Store search alone), sessions, crashes | iOS is live |
 | Google Play | Twice daily | Crash, ANR, low-memory-kill and slow-frame rates, active devices (vitals, once Play has enough devices); installs, uninstalls, ratings, crash and ANR counts, store listing visitors and installs, overall and from Play search and Explore (the statistics exports, several days late); reviews | Android is live |
@@ -405,15 +406,33 @@ A row with no number yet says what it is waiting for. An average published for o
 **Numbers read by hand.** A tool with no sync of its own can still fill a row.
 GameAnalytics has no key in this project, so its figures are read in the browser
 and kept as one private row in `game_facts` (key `manual.gameanalytics`), never
-in this repository. Retention, session length, playtime and the first-session
-funnel use it until PostHog has cohorts of its own, and say when it was read.
-To refresh it, upsert the row with the same shape:
+in this repository. Session length, playtime and the first-session funnel use
+it until PostHog has its own, and say when it was read. To refresh it, upsert
+the row with the same shape:
 
 ```json
 { "source": "GameAnalytics", "read_at": "YYYY-MM-DD",
-  "retention": { "d1": { "back": 0, "size": 0, "cohorts": "the cohort days" }, "note": "optional" },
   "session": { "secs": 0, "sessions": 0, "per_player_day_secs": 0, "player_days": 0, "note": "optional" },
   "ftue": [{ "key": "01_Step", "players": 0 }] }
+```
+
+**Retention is counted on exact days** (`server/cohorts.js`). Day 0 is a
+player's first launch; day N counts them only if they played on that exact
+calendar day, and only once that day has ended for them, so each day's n is
+the players whose day N is over. The days between are never filled in.
+PostHog's cohorts come from the sync (fact `posthog.cohorts`: one row a player
+by first-launch day in Central time, the version and platform they started on,
+and the later days they were seen; no ids), with App Review, TestFlight,
+Google's pre-launch devices, emulators and `<PREFIX>_POSTHOG_EXCLUDE` left out
+(`posthog.cohorts` in config/games.json holds each version's on-sale time).
+GameAnalytics' are read by hand, kept apart as `manual.ga_cohorts` (iOS, UTC
+days, its returns stopping at `last_day`):
+
+```json
+{ "platform": "ios", "source": "GameAnalytics", "read_at": "YYYY-MM-DD", "zone": "UTC",
+  "versions": "1.3.2–1.3.7", "last_day": "YYYY-MM-DD", "note": "optional",
+  "excluded": { "review": 0 },
+  "groups": [{ "v": "1.3.4", "d0": "YYYY-MM-DD", "n": 0, "n_new": 0, "back": { "1": 0 }, "came": 0 }] }
 ```
 
 Apple's peer percentiles (App Store Connect, Analytics, Benchmarks) come from a

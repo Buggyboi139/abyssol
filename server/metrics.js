@@ -5,6 +5,7 @@
 import config from '../config/games.json';
 import bench from '../config/benchmarks.json';
 import { dayIn, zoneName } from './zone.js';
+import { cohortChart, keptIn, keptAll } from './cohorts.js';
 
 export const ZONE = config.timezone || 'UTC';
 
@@ -19,7 +20,6 @@ export const SOURCES = [
   { id: 'supabase_game', label: 'Game database', every: 'hourly' },
 ];
 const STATE_WORD = { live: 'Live', in_review: 'In review', prelaunch: 'Pre-launch' };
-const RETENTION_DAYS = [1, 3, 7, 14, 30];
 const DAY = 86400000, HOUR = 3600000;
 
 const ymd = (t) => new Date(t).toISOString().slice(0, 10);
@@ -198,22 +198,24 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     spark: liveActive, empty: activeLine ? null : why(['posthog', 'revenuecat']),
   });
 
-  // ---- Retention: of the players whose day N fell inside the range, the share who came back ----
-  const cohorts = new Map(raw.cohorts || []);
-  const kept = (N, shift = 0) => {
-    let back = 0, size = 0;
-    for (let d = addDays(from, -N - shift), end = addDays(to, -N - 1 - shift); d <= end; d = addDays(d, 1)) {
-      const c = cohorts.get(d), r = c?.[`retained_d${N}`];
-      if (c && c.new_users > 0 && r != null) { back += r; size += c.new_users; }
-    }
-    return size ? { rate: back / size, back, size } : null;
+  // ---- Retention, exact days: of the players whose day N fell inside the range and has ended, the share who played
+  // on that very day (server/cohorts.js). PostHog's cohorts, else the GameAnalytics read by hand. ----
+  const gaFact = (() => { const v = raw.facts?.['manual.ga_cohorts']?.value || null; return v && (platform === 'all' || (v.platform || 'ios') === platform) ? v : null; })();
+  const coh = cohortChart({ ph: raw.facts?.['posthog.cohorts']?.value || null, ga: gaFact, platform });
+  const phUnits = coh ? coh.list.filter((u) => u.source === 'posthog') : [], gaUnits = coh ? coh.list.filter((u) => u.source === 'gameanalytics') : [];
+  const kept = (N, shift = 0, only = null) => {
+    const a = addDays(from, -shift), b = addDays(to, -shift);
+    const ph = only !== 'GameAnalytics' && keptIn(phUnits, N, a, b);
+    if (ph) return { ...ph, src: 'PostHog' };
+    const ga = only !== 'PostHog' && keptIn(gaUnits, N, a, b);
+    return ga ? { ...ga, src: 'GameAnalytics' } : null;
   };
-  const d1 = kept(1), d7 = kept(7), d1Prev = kept(1, n);
+  const d1 = kept(1), d7 = kept(7, 0, d1?.src), d1Prev = d1 ? kept(1, n, d1.src) : null;
   kpis.push({
     id: 'retention', label: 'D1 / D7 retention', format: 'pct', value: d1?.rate ?? null, value2: d7?.rate ?? null, pair: true,
     delta: d1 && d1Prev ? change(d1.rate, d1Prev.rate, true, { pp: true }) : null,
     sub: d1 ? [{ label: 'new players', value: d1.size, format: 'int' }] : [],
-    source: 'PostHog', rule: 'Of the players who first played N days before each day in the range, the share who played again on day N.', spark: null, empty: d1 || d7 ? null : why(['posthog']),
+    source: d1?.src || 'PostHog', rule: 'Exact days: of the new players whose day N (day 0 is their first launch) fell in the range and has ended, the share who played on that very day. Days between are never filled in. Days are Central time.', spark: null, empty: d1 || d7 ? null : why(['posthog']),
   });
 
   // ---- Unclean exits and crashes (lower is better) ----
@@ -371,16 +373,15 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     ? { dates: chartDays, series: ranked, store: search.store, storefront: String(search.storefront || '').toUpperCase(), depth: search.depth, checked_at: search.checked_at }
     : { empty: why(['listing'], 'No search terms set') };
 
-  const curve = RETENTION_DAYS.map((N) => ({ day: N, ...(kept(N) || {}) })).filter((p) => p.rate != null);
-  // Until PostHog has cohorts of its own, the curve is the hand-read one, when there is one.
   // Facts read by hand belong to one platform (the GameAnalytics read and Apple's peers are iOS unless they say otherwise):
   // the combined view takes them, the other platform's view never does.
   const ownFact = (k) => { const v = raw.facts?.[k]?.value || null; return v && (platform === 'all' || (v.platform || 'ios') === platform) ? v : null; };
   const byHand = ownFact('manual.gameanalytics'), handOn = byHand?.read_at ? `${byHand.source || 'GameAnalytics'}, read ${byHand.read_at}` : null;
-  const handCurve = Object.entries(byHand?.retention || {}).map(([k, v]) => ({ day: Number(String(k).replace(/^d/, '')), ...v })).filter((p) => p.day > 0 && p.size > 0).map((p) => ({ day: p.day, rate: p.back / p.size, back: p.back, size: p.size })).sort((x, y) => x.day - y.day);
-  charts.retention = curve.length ? { points: [{ day: 0, rate: 1, back: curve[0].size, size: curve[0].size }, ...curve], source: 'PostHog' }
-    : handCurve.length ? { points: [{ day: 0, rate: 1, back: handCurve[0].size, size: handCurve[0].size }, ...handCurve], source: handOn }
-      : { empty: why(['posthog']) };
+  charts.retention = coh ? {
+    lines: coh.lines, summary: coh.summary,
+    source: coh.summary.map((x) => x.source).filter((x, i, a) => a.indexOf(x) === i).join(' + '),
+    ga_read: gaFact ? { read_at: gaFact.read_at, note: gaFact.note || null } : null,
+  } : { empty: why(['posthog']) };
 
   const byPrefix = (prefix) => Object.entries(totals).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => ({ key: k.slice(prefix.length), value: v.sum }));
   const words = (s) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
@@ -692,12 +693,13 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
     // Android shows Play's own peer figures alone: day-N retention, session length and paying players have no
     // Play Console peer figure, so they stay on the iOS and all-platforms views.
     const playOnly = platform === 'android';
+    const pct1 = (r) => `${(r * 100).toFixed(1)}%`;
     for (const N of playOnly ? [] : [1, 7, 30]) {
-      const k = kept(N), m = manual?.retention?.[`d${N}`], ios = { peers: platform === 'ios' };
+      const k = kept(N), ga = k?.src === 'PostHog' && gaUnits.length ? keptAll(gaUnits, N) : null, ios = { peers: platform === 'ios' };
       const b = { what: R.what, where: R.where, source: R.source, url: R.url, peers_where: R.peers_where, peers_source: R.peers_source, peers_url: R.peers_url, ...forP(R[`d${N}`]) };
-      if (k) add('Playing', `d${N}`, b, { ...ios, value: k.rate, how: `${int(k.back)} of ${int(k.size)} new players came back on day ${N} · PostHog`, note: thin(k.size) });
-      else if (m?.size > 0) add('Playing', `d${N}`, b, { ...ios, value: m.back / m.size, how: `${int(m.back)} of ${int(m.size)} new players came back on day ${N}${m.cohorts ? `, ${m.cohorts}` : ''} · ${readOn}`, note: [thin(m.size), manual.retention.note].filter(Boolean).join(' ') || null });
-      else add('Playing', `d${N}`, b, { ...ios, need: manual ? `No players ${N} days old yet` : syncBy.posthog?.state === 'ok' ? `No players ${N} ${N === 1 ? 'day' : 'days'} old yet` : 'Needs PostHog' });
+      const gaNote = ga ? `GameAnalytics (${gaFact.versions || 'before PostHog'}, kept apart): ${int(ga.back)} of ${int(ga.size)}, ${pct1(ga.rate)}, on UTC days with old saves in.` : null;
+      if (k) add('Playing', `d${N}`, b, { ...ios, value: k.rate, how: `${int(k.back)} of ${int(k.size)} new players played on exactly day ${N}${k.src === 'GameAnalytics' ? ` (${gaFact.versions || ''}, UTC days, read ${gaFact.read_at})` : ''} · ${k.src}`, note: [thin(k.size), gaNote].filter(Boolean).join(' ') || null });
+      else add('Playing', `d${N}`, b, { ...ios, need: coh || syncBy.posthog?.state === 'ok' ? `No players ${N} ${N === 1 ? 'day' : 'days'} old yet` : 'Needs PostHog' });
     }
     const S = manual?.session, ph = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
     if (playOnly) { /* Play's play time a day stands for it below. */ }

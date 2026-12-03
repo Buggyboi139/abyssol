@@ -120,24 +120,60 @@ export function dayLines(canvas, { dates, series, format = 'int' }) {
   });
 }
 
-/** The share of new players still playing N days on. */
-export function retentionCurve(canvas, { points }) {
-  // The measured days (0, 1, 3, 7, 14, 30) sit evenly spaced: on a true day
-  // scale the first three land on top of each other.
+/** Extra hues for the cohort lines, after the four series colors (a version or week a line can outnumber them). */
+export const COHORT = [...SERIES, '#a66bd6', '#d6457f', '#6f9e24', '#2aa3b8', '#9a958a', '#e0b43c'];
+/** Each line's returns written over the point: back / n, on the days anyone came back. */
+const returnLabels = {
+  id: 'returnLabels',
+  afterDatasetsDraw(chart, _a, opts) {
+    if (!opts?.on) return;
+    const { ctx } = chart;
+    ctx.save(); ctx.font = `11px ${Chart.defaults.font.family}`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    chart.data.datasets.forEach((ds, i) => {
+      if (chart.getDatasetMeta(i).hidden) return;
+      ctx.fillStyle = ds.borderColor;
+      chart.getDatasetMeta(i).data.forEach((pt, j) => { const d = ds.data[j]; if (d?.y > 0 && d.x > 0) ctx.fillText(`${d.back}/${d.n}`, pt.x, pt.y - 6); });
+    });
+    ctx.restore();
+  },
+};
+
+/**
+ * Exact-day retention, a line a cohort: day 1 to 30 on a true day scale, the share of the cohort that played on that
+ * exact day. Day 0 is everyone, so it is left off the plot (the caption gives it) and the returns are readable.
+ * A day no player in a cohort has finished is a gap, never a zero.
+ */
+export function retentionLines(canvas, { lines, labels = true }) {
+  const most = Math.max(0.05, ...lines.flatMap((l) => l.points.filter((p) => p.day > 0 && p.rate != null).map((p) => p.rate)));
+  const top = Math.min(1, Math.ceil(most * 1.25 * 20) / 20);
   return make(canvas, {
     type: 'line',
-    data: { labels: points.map((p) => `Day ${p.day}`), datasets: [{ label: 'Retention', data: points.map((p) => p.rate), borderColor: SERIES[0], backgroundColor: SERIES[0], borderWidth: 2, pointRadius: 4, pointHoverRadius: 6, pointBorderColor: INK.surface, pointBorderWidth: 2, pointHitRadius: 16, tension: 0 }] },
+    data: { datasets: lines.map((l, i) => {
+      const color = COHORT[i % COHORT.length];
+      return { label: l.label, data: l.points.filter((p) => p.day > 0).map((p) => ({ x: p.day, y: p.rate, back: p.back, n: p.n })), borderColor: color, backgroundColor: color, borderWidth: 2,
+        pointRadius: (c) => (c.raw?.y > 0 ? 4 : c.raw?.y === 0 ? 1.5 : 0), pointHoverRadius: 5, pointHitRadius: 10, pointBorderColor: INK.surface, pointBorderWidth: 1, tension: 0, spanGaps: false };
+    }) },
     options: {
-      interaction: { mode: 'index', intersect: false },
+      layout: { padding: { top: 14, right: 8 } },
+      interaction: { mode: 'nearest', axis: 'x', intersect: false },
       scales: {
-        x: { offset: true, grid: { display: false }, border: { color: INK.axis }, ticks: { maxRotation: 0, autoSkip: false } },
-        y: { ...yCount('pct', { max: 1 }), ticks: { maxTicksLimit: 5, callback: (v) => tick(v, 'pct') } },
+        x: { type: 'linear', min: 0, max: 30, grid: { display: false }, border: { color: INK.axis }, ticks: { stepSize: 1, autoSkip: false, maxRotation: 0, callback: (v) => (v % 7 === 0 || v === 1 ? `Day ${v}` : '') } },
+        y: { ...yCount('pct', { max: top }), ticks: { maxTicksLimit: 5, callback: (v) => tick(v, 'pct') } },
       },
-      plugins: { tooltip: tooltip({ displayColors: false, callbacks: { title: (it) => `Day ${points[it[0].dataIndex].day}`, label: (it) => { const p = points[it.dataIndex]; return [`${fmt(p.rate, 'pct')} came back`, `${fmt(p.back, 'int')} of ${fmt(p.size, 'int')} players`]; } } }) },
+      plugins: {
+        tooltip: tooltip({ mode: 'index', intersect: false, filter: (it) => it.raw?.n > 0, callbacks: {
+          title: (it) => `Day ${it[0].raw.x}`,
+          label: (it) => ` ${it.dataset.label}: ${fmt(it.raw.y, 'pct')} · ${fmt(it.raw.back, 'int')} of ${fmt(it.raw.n, 'int')}`,
+        } }),
+        returnLabels: { on: labels && lines.length <= 4 },
+      },
     },
-    plugins: [crosshair],
+    plugins: [crosshair, returnLabels],
   });
 }
+
+/** Removes one chart, for a panel that draws a new one in its place. */
+export function dropChart(c) { if (c) { alive.delete(c); c.destroy(); } }
 
 /** Ranked or ordered categories, one hue, with each value written at the end of its bar. */
 export function sideBars(canvas, { labels, values, text, tip, color = SERIES[0] }) {

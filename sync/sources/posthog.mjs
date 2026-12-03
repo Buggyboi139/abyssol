@@ -15,7 +15,7 @@
 // every game's project, or <PREFIX>_POSTHOG_PERSONAL_API_KEY for a game whose project is in another PostHog account.
 import { Rows, getJson, addDays, dateRange, keyPart, DAY, RANGES } from '../lib/util.mjs';
 import { ownEnv, sharedEnv } from '../lib/env.mjs';
-import { dayStart } from '../../server/zone.js';
+import { dayStart, dayIn } from '../../server/zone.js';
 import { tell } from '../lib/stories.mjs';
 
 export const source = 'posthog';
@@ -25,6 +25,11 @@ const STORY_PLAYERS = 40, HOUR = 3600000;
 // Shop:Open, Store:Tap and Store:Error.
 const STORE_STEP = { Buy: 'Tap', Fail: 'Error' };
 const platformOf = (raw) => { const s = String(raw || '').toLowerCase(); return /^(ios|iphone|ipad)/.test(s) ? 'ios' : /^android/.test(s) ? 'android' : 'other'; };
+// Players left out of the exact-day cohorts as not players: Android emulators and Google's pre-launch report devices.
+const EMULATOR = /sdk_gphone|google_sdk|emulator|generic_x86|HPE device/i;
+const COHORT_DAYS = 30;
+const vparts = (v) => String(v || '').split('.').map((x) => parseInt(x, 10) || 0);
+const vcmp = (a, b) => { const x = vparts(a), y = vparts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 const ms = (v) => Date.parse(String(v).replace(' ', 'T').replace(/(Z|[+-]\d\d:?\d\d)?$/, 'Z'));
 
 export async function run(ctx) {
@@ -91,13 +96,46 @@ export async function run(ctx) {
     for (const x of r) put(x.platform, day(x.wday), 'wau', x.users);
   });
 
-  // New users by first day, and how many of each day's came back 1, 3, 7, 14, and 30 days on.
+  // New users by first day (any event), and how many of each day's came back 1, 3, 7, 14, and 30 days on. The
+  // dashboard's retention reads the exact-day cohorts below instead; these rows stay for the new-player counts.
   await step('retention', async () => {
     const cohortFrom = addDays(today, -Math.max(days, 31));
     const back = RETENTION_DAYS.map((n) => `countIf(has(days, addDays(first_day, ${n}))) as d${n}`).join(', ');
     const r = await hogql(`select first_day, platform, count() as cohort, ${back} from (select distinct_id, min(${D}) as first_day, groupUniqArray(${D}) as days, any(${P}) as platform from events group by distinct_id) where first_day >= toDate('${cohortFrom}') and first_day <= toDate('${today}') group by first_day, platform limit 50000`);
     zero(['new_users', ...RETENTION_DAYS.map((n) => `retained_d${n}`)], dateRange(cohortFrom, today));
     for (const x of r) { put(x.platform, day(x.first_day), 'new_users', x.cohort); for (const n of RETENTION_DAYS) put(x.platform, day(x.first_day), `retained_d${n}`, x[`d${n}`]); }
+  });
+
+  // Exact-day cohorts (fact posthog.cohorts): every player who sent the first-launch event, by the day of it (day 0)
+  // in the cohort zone, the version and platform they started on, and the later days (1 to 30) they were seen on that
+  // exact calendar day. Nothing between is filled in: seen on day 0 and day 7 is day 7 alone. The server counts day N
+  // only for players whose day N had ended by `today`. A row is [platform, day 0, version, [days seen]]: no ids.
+  // Left out: App Review, TestFlight and pre-launch-report installs (a version before it went on sale, or a city that
+  // is the reviewers'), emulators, and the devices <PREFIX>_POSTHOG_EXCLUDE lists (the owner's and household's
+  // analytics ids, comma-separated). Players seen with no first-launch event started before PostHog: counted, not kept.
+  await step('cohorts', async () => {
+    const C = game.posthog?.cohorts || {}, cz = C.zone || 'America/Chicago', first = C.first_event || 'FTUE:01_Loaded';
+    if (!/^[A-Za-z0-9_+\-/]+$/.test(cz) || /['\\]/.test(first)) throw new Error('config/games.json: posthog.cohorts has characters a query cannot hold');
+    const F = `event = '${first}'`, CD = `toDate(toTimeZone(timestamp, '${cz}'))`;
+    const r = await hogql(`select distinct_id as id, countIf(${F}) as f, minIf(timestamp, ${F}) as t0, toString(toDate(toTimeZone(minIf(timestamp, ${F}), '${cz}'))) as d0, argMinIf(toString(properties.app_version), timestamp, ${F}) as v, argMinIf(${P}, timestamp, ${F}) as plat, argMinIf(toString(properties.$os), timestamp, ${F}) as os, argMinIf(toString(properties.$raw_user_agent), timestamp, ${F}) as ua, argMinIf(toString(properties.$geoip_city_name), timestamp, ${F}) as city, arrayMap(x -> toString(x), groupUniqArray(${CD})) as days from events group by distinct_id limit 200000`);
+    const listed = new Set(ownEnv(env, game, 'POSTHOG_EXCLUDE').split(/[\s,]+/).filter(Boolean));
+    const onSale = C.on_sale || {}, cities = C.review_cities || {};
+    const excluded = { review: 0, emulator: 0, listed: 0, no_day0: 0 }, players = [];
+    const span = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / DAY);
+    for (const x of r) {
+      if (!(+x.f > 0)) { excluded.no_day0++; continue; }
+      const os = String(x.os || '').toLowerCase(), p = platformOf(x.plat) !== 'other' ? platformOf(x.plat) : os === 'mac os x' ? 'ios' : platformOf(os);
+      if (!live.has(p)) continue;
+      const v = x.v && x.v !== 'null' ? String(x.v) : '', t0 = ms(x.t0), sale = onSale[p] || {}, known = Object.keys(sale);
+      if (listed.has(String(x.id))) { excluded.listed++; continue; }
+      if (EMULATOR.test(String(x.ua || ''))) { excluded.emulator++; continue; }
+      const early = sale[v] ? t0 < Date.parse(sale[v]) : !!(v && known.length && known.every((k) => vcmp(v, k) > 0));
+      if (early || (cities[p] || []).includes(String(x.city || ''))) { excluded.review++; continue; }
+      const d0 = day(x.d0), seen = [...new Set((x.days || []).map((d) => span(d0, day(d))).filter((n) => n > 0 && n <= COHORT_DAYS))].sort((a, b) => a - b);
+      players.push([p, d0, v, seen]);
+    }
+    players.sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : vcmp(a[2], b[2])));
+    facts.push({ key: 'posthog.cohorts', value: { as_of: new Date(now).toISOString(), zone: cz, today: dayIn(now, cz), first_event: first, excluded, players } });
   });
 
   // The funnels and the trouble counters, from the game's own event ids.

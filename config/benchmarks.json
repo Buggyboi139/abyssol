@@ -110,7 +110,7 @@
   },
   "paying_players": {
     "label": "Players who pay",
-    "what": "New players who buy within their first 7 days",
+    "what": "Players who have ever bought, of everyone who has played",
     "mid": 0.01, "low": 0.007, "high": 0.019,
     "where": "Two small iOS games with no marketing had 0.7% and 1.1% of downloads pay (their developer's own numbers, 2014); in commercial free games 1.9% of monthly players buy (Swrve, 2016). At 100 downloads that is zero to two people.",
     "source": "Game Developer, 2014; Swrve, 2016",

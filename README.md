@@ -396,7 +396,7 @@ where none does, the row says whose average it is.
 | Returning players, day 1, 7, 30 | The share of new players who came back N days later | On the iOS view, Apple's peer percentiles for day 1 and day 7 when they are on record; otherwise, and for day 30, GameAnalytics' yearly report (iOS and Android together; day 1's top quarter per platform) |
 | Session length, playtime | Seconds a session and seconds a player a day | GameAnalytics' yearly report; on Android, Google's peer percentiles for time in the app per daily player |
 | Daily ÷ monthly players, players lost (Android) | Play Console's own figures for the game, from launch day on | Google's peer percentiles; for players lost, less is better |
-| Paying players | Of the players whose seventh day fell in the range, the share who bought within their 7 days (RevenueCat) | Published indie figures; on Android, RevenueCat's Android median |
+| Paying players | Everyone who has bought over everyone who has played, all time; a purchase counts the moment it is made (RevenueCat) | Published indie figures; on Android, RevenueCat's Android median |
 | Proceeds per payer | The range's proceeds ÷ the different players who bought in it, each counted once (RevenueCat); shown once Apple's peer percentiles are on record | Apple's peer percentiles |
 | Monthly buyers, revenue per purchase (Android) | Play Console's own figures for the game, from launch day on | Google's peer percentiles |
 | Revenue, first month | RevenueCat revenue in the first 30 days | Six unmarketed launches of 2026 |
@@ -534,7 +534,7 @@ RevenueCat's daily `buyers` rows.
 | DAU | The average over whole days of each day's active players: the larger of PostHog's count and RevenueCat's customers last seen that day. The change is against the same tester-free counts for the period before, or is left blank. |
 | D1 / D7 retention | Of the players who first played N days before each day in the range, the share who played again on day N. |
 | Unclean exit / crash rate | Unclean exits over sessions (PostHog). Crash rate: App Store crashes over sessions, or Google Play's user-perceived crash rate. |
-| Conversion rate | Of the players whose seventh day fell in the range, the share who bought within their first 7 days (RevenueCat). A player not yet 7 days old is left out. A game with nobody 7 days old shows everyone who has bought over everyone who has played. |
+| Conversion rate | Everyone who has bought over everyone who has played, all time, from RevenueCat's live count: a purchase counts the moment it is made, however new the player. Without that count, the players whose seventh day fell in the range and the share of them who bought within their first 7 days. |
 
 The sync stores each figure as a row in `metrics_daily` (`game_slug`,
 `platform`, `date`, `source`, `metric_key`, `metric_value`), so a rerun

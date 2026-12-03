@@ -207,6 +207,21 @@ function posthog(u, body, today) {
     for (let h = 47; h >= 0; h--) for (const p of plats) { const t = new Date(t0 - h * 3600000).toISOString(); const n = Math.round(int(game + p + t, 2, 14) * (p === 'ios' ? 1 : 0.3)); if (n) rows.push([t.slice(0, 19).replace('T', ' '), p, n, n * 23]); }
     return out(['hour', 'platform', 'users', 'n'], rows);
   }
+  if (q.includes(' as d0,')) {
+    // Exact-day cohorts: a player a row, with the days they were seen. Returns land on scattered days, never every day;
+    // one player started before PostHog (no first-launch event) and one is an emulator.
+    const rows = [], day = (d) => `${d}`;
+    for (let back = 34; back >= 0; back--) {
+      const d0 = addDays(today, -back);
+      for (const p of plats) for (let i = 0; i < Math.min(6, mockDay(game, p, d0).newUsers); i++) {
+        const seed = `${game}|${p}|${d0}|${i}`, seen = [day(d0)];
+        for (let n = 1; n <= Math.min(back, 30); n++) if (rnd(seed + n) < 0.35 / Math.sqrt(n)) seen.push(day(addDays(d0, n)));
+        rows.push([`c-${seed}`, 1, stamp(`${d0}T18:00:00Z`), d0, '1.3.9', p, p === 'ios' ? 'iOS' : 'Android', p === 'android' && i === 5 ? 'Mozilla/5.0 (Linux; Android 14; sdk_gphone64_arm64)' : 'Mozilla/5.0', 'Springfield', seen]);
+      }
+    }
+    rows.push([`old-${game}`, 0, null, null, null, 'ios', 'iOS', '', '', [today]]);
+    return out(['id', 'f', 't0', 'd0', 'v', 'plat', 'os', 'ua', 'city', 'days'], rows);
+  }
   if (q.includes('groupUniqArray')) {
     const rows = [];
     for (const d of dateRange(found[0], found[1])) for (const p of plats) {

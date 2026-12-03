@@ -16,7 +16,19 @@
       },
       "storefronts": ["us", "ca", "gb", "au", "mx", "sa"],
       "search_terms": ["cozy mermaid", "mermaid", "mermaid games", "mermaid runway", "mermaid swim", "mermaid nail", "mermaid home", "mermaid fashion", "mermaid life", "mermaid dress up"],
-      "posthog": { "platform_property": "platform", "error_event": "App:Error" },
+      "posthog": {
+        "platform_property": "platform", "error_event": "App:Error",
+        "cohorts": {
+          "_": "Exact-day retention (sync/sources/posthog.mjs, cohorts). on_sale: when each version went on sale, UTC; a player who started on a version before then, or on a version newer than every one listed, is App Review, TestFlight or Google's pre-launch report and is left out. review_cities: a city whose players on that platform are App Review.",
+          "zone": "America/Chicago",
+          "first_event": "FTUE:01_Loaded",
+          "on_sale": {
+            "ios": { "1.3.8": "2026-11-25T23:33:00Z", "1.3.9": "2026-11-27T03:30:00Z", "1.3.10": "2026-11-28T15:30:00Z", "1.3.11": "2026-11-30T23:45:00Z", "1.3.12": "2026-12-03T02:32:24Z" },
+            "android": { "1.3.9": "2026-11-26T00:00:00Z", "1.3.10": "2026-11-28T17:00:00Z", "1.3.11": "2026-12-01T02:30:00Z", "1.3.12": "2026-12-02T21:30:00Z" }
+          },
+          "review_cities": { "ios": ["Cupertino"] }
+        }
+      },
       "game_db": {
         "label": "Reef Runway",
         "queries": {

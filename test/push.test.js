@@ -70,7 +70,7 @@ test('the push API needs a session, takes a good subscription, and sends a test 
   expect((await call('/api/push')).status).toBe(401);
   const off = await (await call('/api/push?endpoint=', { headers: { cookie } })).json();
   expect(off).toMatchObject({ configured: true, publicKey: env.VAPID_PUBLIC_KEY, device: null });
-  expect(off.kinds.map((k) => k.id)).toEqual(['players', 'downloads', 'sales', 'reviews', 'sync']);
+  expect(off.kinds.map((k) => k.id)).toEqual(['players', 'downloads', 'sales', 'reviews', 'sync', 'alerts']);
 
   const b = browser('phone');
   const post = (body, headers = {}) => call('/api/push', { method: 'POST', headers: { cookie, ...headers }, body });

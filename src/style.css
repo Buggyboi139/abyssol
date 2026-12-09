@@ -293,6 +293,28 @@ table.matrix td { vertical-align: top; }
 .dlg-text { color: var(--text-2); margin-top: 2px; }
 .dlg-note { margin: 0; padding: 8px 16px 14px; min-height: 18px; font-size: 13px; color: var(--text-2); }
 
+/* ---- Regressions and diagnostics ---- */
+.main > .alerts { margin-bottom: 12px; }
+.alerts { border-color: color-mix(in srgb, var(--critical) 35%, var(--line)); }
+.alert-list { list-style: none; margin: 0; padding: 0; }
+.alert-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.alert-row:first-child { border-top: 0; padding-top: 0; }
+.alert-row > .tag { margin-top: 1px; }
+.alert-text { flex: 1 1 auto; min-width: 0; }
+.alert-title { font-weight: 600; overflow-wrap: anywhere; }
+.alert-title b { color: var(--text-2); font-weight: 600; }
+.alert-body { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+.sev-critical > .tag .icon { color: var(--critical); }
+.sev-warn > .tag .icon { color: var(--warning); }
+.ghost.bell.has-alert { position: relative; }
+.ghost.bell.has-alert::after { content: ""; position: absolute; top: 4px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--critical); }
+.game-flags { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.grid-title { grid-column: 1 / -1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 6px 2px 0; }
+.grid-title h2 { font-size: 15px; }
+.grid-sub { font-size: 12px; color: var(--muted); }
+.diag-note { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+.diagnostics .tstats + .cap { margin-top: 12px; }
+
 @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } .main { transition: none; } }
 
 /* ---- Smaller screens ---- */
@@ -314,5 +336,7 @@ table.matrix td { vertical-align: top; }
   .tstats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tstats > :last-child:nth-child(odd) { grid-column: 1 / -1; }
   .story-when { flex-basis: 100%; margin-left: 0; }
+  .alert-row { flex-wrap: wrap; }
+  .alert-text { flex-basis: calc(100% - 90px); }
 }
 @media (max-width: 480px) { .games, .syncs { grid-template-columns: minmax(0, 1fr); } .kpis-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

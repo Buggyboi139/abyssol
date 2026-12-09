@@ -67,13 +67,16 @@ const endLabels = {
   },
 };
 
-// The value at the end of each horizontal bar.
+// The value at the end of each horizontal bar, for every series shown: opts.text(index, series).
 const barValues = {
   id: 'barValues',
   afterDatasetsDraw(chart, _args, opts) {
-    const { ctx } = chart, bars = chart.getDatasetMeta(0).data;
-    ctx.save(); ctx.font = `12px ${Chart.defaults.font.family}`; ctx.fillStyle = INK.text2; ctx.textBaseline = 'middle';
-    bars.forEach((bar, i) => ctx.fillText(opts.text(i), bar.x + 8, bar.y));
+    const { ctx } = chart, many = chart.data.datasets.length > 1;
+    ctx.save(); ctx.font = `${many ? 11 : 12}px ${Chart.defaults.font.family}`; ctx.fillStyle = INK.text2; ctx.textBaseline = 'middle';
+    chart.data.datasets.forEach((ds, d) => {
+      if (!chart.isDatasetVisible(d)) return;
+      chart.getDatasetMeta(d).data.forEach((bar, i) => { if (ds.data[i] == null) return; const t = opts.text(i, d); if (t) ctx.fillText(t, bar.x + 8, bar.y); });
+    });
     ctx.restore();
   },
 };
@@ -189,6 +192,28 @@ export function sideBars(canvas, { labels, values, text, tip, color = SERIES[0] 
         y: { grid: { display: false }, border: { color: INK.axis }, ticks: { color: INK.text2, autoSkip: false, crossAlign: 'far' } },
       },
       plugins: { tooltip: tooltip({ displayColors: false, callbacks: { title: (it) => labels[it[0].dataIndex], label: (it) => tip(it.dataIndex) } }), barValues: { text } },
+    },
+    plugins: [barValues],
+  });
+}
+
+/**
+ * Categories with a bar for each series side by side (the same step for iPhone, iPad and Android), each value written
+ * at the end of its bar. Give the box labels.length * (series.length * 14 + 12) + 18 pixels.
+ */
+export function groupedSideBars(canvas, { labels, series, text, tip, max }) {
+  const most = max ?? Math.max(0, ...series.flatMap((s) => s.values.filter((v) => v != null)));
+  return make(canvas, {
+    type: 'bar',
+    data: { labels, datasets: series.map((s, i) => ({ label: s.label, data: s.values, backgroundColor: colorOf(s, i), borderRadius: { topRight: 3, bottomRight: 3 }, barThickness: 11, categoryPercentage: 0.92, barPercentage: 0.96 })) },
+    options: {
+      indexAxis: 'y',
+      layout: { padding: { right: 8 } },
+      scales: {
+        x: { display: false, beginAtZero: true, max: most > 0 ? most * 1.42 : 1 },
+        y: { grid: { display: false }, border: { color: INK.axis }, ticks: { color: INK.text2, autoSkip: false, crossAlign: 'far' } },
+      },
+      plugins: { tooltip: tooltip({ callbacks: { title: (it) => labels[it[0].dataIndex], label: (it) => ` ${it.dataset.label}: ${tip(it.dataIndex, it.datasetIndex)}` } }), barValues: { text } },
     },
     plugins: [barValues],
   });

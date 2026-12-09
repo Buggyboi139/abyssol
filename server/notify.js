@@ -2,7 +2,9 @@
 // them to every device that asked for that kind. Shared by the hourly sync
 // (Bun) and the RevenueCat webhook (Cloudflare), through any object with
 // rpc(fn, args), the shape of both server/db.js and the sync's Store.
+import config from '../config/games.json';
 import { vapidOf, sendPush } from './webpush.js';
+import { evaluate, transitions, worst } from './alerts.js';
 
 export const KINDS = [
   ['players', 'New players', 'Someone opens a game for the first time (PostHog, within the hour).'],
@@ -10,7 +12,13 @@ export const KINDS = [
   ['sales', 'Sales', 'A purchase, within seconds with the RevenueCat webhook, else within the hour.'],
   ['reviews', 'Ratings and reviews', 'A new App Store rating or written review.'],
   ['sync', 'Sync problems', 'A source stops syncing, and when it works again.'],
+  ['alerts', 'Regressions', 'Load time, graphics, the first minutes or the store gets worse than the two weeks before or the version before, and when it recovers.'],
 ];
+// The database keeps only the kinds its dashboard_push_subscribe lists. Until a migration adds 'alerts' there, no
+// device can hold it, and a device that asked for sync problems hears about regressions too.
+const STAND_IN = { alerts: 'sync' };
+// Where each game's firing regressions are kept between rounds (game_facts), so each is told once each way.
+export const ALERT_STATE = 'alerts.state';
 
 const PLAT = { ios: 'iOS', android: 'Android' };
 const SOURCE = { revenuecat: 'RevenueCat', posthog: 'PostHog', apple: 'App Store Connect', google: 'Google Play', listing: 'the store listing', supabase_game: "the game's database" };
@@ -102,6 +110,61 @@ export function messages(changes, { sale } = {}) {
 }
 
 /**
+ * One notification a game for the regressions that started (or got worse) and the ones that ended this round.
+ * `rounds`: [{ slug, game, fired: Alert[], cleared: Alert[] }]. A notification opens the game at its diagnostics.
+ */
+export function alertMessages(rounds) {
+  const out = [];
+  for (const { slug, game, fired = [], cleared = [] } of rounds || []) {
+    if (!fired.length && !cleared.length) continue;
+    const list = (as) => `${as.slice(0, 3).map((a) => a.title).join(' · ')}${as.length > 3 ? ` · +${as.length - 3} more` : ''}`;
+    let title, body;
+    if (fired.length) {
+      title = fired.length === 1 ? `${game}: ${fired[0].title}` : `${game}: ${fired.length} regressions`;
+      body = fired.length === 1 ? fired[0].body : list(fired);
+      if (cleared.length) body = `${body} · Back to normal: ${cleared.length === 1 ? cleared[0].title || cleared[0].id : `${cleared.length} others`}`;
+    } else {
+      title = `${game}: back to normal`;
+      body = `No longer: ${list(cleared.map((a) => ({ title: a.title || a.label || a.id })))}`;
+    }
+    out.push({ game_slug: slug, kind: 'alerts', severity: worst(fired) || 'cleared', title: title.slice(0, 160), body: body.slice(0, 400), url: `/#/game/${slug}?focus=diagnostics`, tag: `alerts-${slug}`.slice(0, 32) });
+  }
+  return out;
+}
+
+const notMigrated = (e) => e?.code === 'database_not_migrated' || e?.status === 404 || /\b404\b/.test(String(e?.message || ''));
+
+/**
+ * Evaluates each live game's diagnostics against what was already firing, keeps the new state, and returns the
+ * notifications for what changed. A game whose snapshots or state can't be read is left as it was. With no
+ * diagnostics in the database yet (the migration isn't applied), nothing happens.
+ */
+export async function alertRounds(store, { games = config.games } = {}) {
+  const rounds = [];
+  for (const g of games || []) {
+    const live = ['ios', 'android'].filter((p) => g.platforms?.[p]?.status === 'live');
+    if (!live.length) continue;
+    let snap, kept;
+    try {
+      snap = await store.rpc('dashboard_diagnostics', { p_slug: g.slug, p_window: 14 }, { quiet: true });
+      kept = await store.rpc('dashboard_fact', { p_slug: g.slug, p_key: ALERT_STATE });
+    } catch (e) { if (notMigrated(e)) return rounds; continue; }
+    if (!snap?.sections || !Object.keys(snap.sections).length) continue;
+    const before = kept?.firing && typeof kept.firing === 'object' ? kept.firing : {};
+    const t = transitions(before, evaluate(snap, { live, state: before }));
+    if (!t.changed) continue;
+    await store.rpc('dashboard_upsert_facts', { p_facts: [{ game_slug: g.slug, key: ALERT_STATE, value: { v: 1, at: new Date().toISOString(), firing: t.next } }] });
+    rounds.push({ slug: g.slug, game: g.display_name || g.slug, fired: t.fired, cleared: t.cleared });
+  }
+  return rounds;
+}
+
+/** Tells every device that wants regressions what started and what ended since the last round. */
+export async function notifyAlerts(env, store, { fetchImpl = fetch, games } = {}) {
+  return deliver(env, store, alertMessages(await alertRounds(store, { games })), { fetchImpl });
+}
+
+/**
  * Sends each message to the devices that want its kind. Returns
  * { sent, failed, gone, messages } and records the round in the database.
  */
@@ -112,12 +175,15 @@ export async function deliver(env, store, list, { fetchImpl = fetch, only = null
   const subs = only ? [only] : await store.rpc('dashboard_push_subscriptions', {});
   if (!subs?.length) return result;
   const ok = new Set(), failed = new Set(), gone = new Set(), log = [];
+  const held = new Set(subs.flatMap((s) => s.kinds || []));
+  const wants = (s, kind) => (s.kinds || []).includes(kind) || (!!STAND_IN[kind] && !held.has(kind) && (s.kinds || []).includes(STAND_IN[kind]));
   for (const m of list) {
     let sent = 0, bad = 0;
     for (const s of subs) {
-      if (!only && !(s.kinds || []).includes(m.kind)) continue;
+      if (!only && !wants(s, m.kind)) continue;
       if (gone.has(s.endpoint)) continue;
-      const r = await sendPush(vapid, s, { title: m.title, body: m.body, url: m.url, tag: m.tag, icon: m.icon }, { fetchImpl, urgency: m.kind === 'sales' ? 'high' : 'normal', topic: m.tag.replace(/[^A-Za-z0-9_-]/g, '_') });
+      const urgency = m.kind === 'sales' || m.severity === 'critical' ? 'high' : 'normal';
+      const r = await sendPush(vapid, s, { title: m.title, body: m.body, url: m.url, tag: m.tag, icon: m.icon }, { fetchImpl, urgency, topic: m.tag.replace(/[^A-Za-z0-9_-]/g, '_') });
       if (r.ok) { ok.add(s.endpoint); sent++; }
       else if (r.gone) { gone.add(s.endpoint); bad++; }
       else { failed.add(s.endpoint); bad++; }
@@ -131,8 +197,19 @@ export async function deliver(env, store, list, { fetchImpl = fetch, only = null
   return result;
 }
 
-/** Asks the database what changed and tells every device that wants to hear it. */
-export async function notifyChanges(env, store, { fetchImpl = fetch, sale } = {}) {
+/**
+ * Asks the database what changed and tells every device that wants to hear it. After a sync (no `sale`), the
+ * regressions too, on their own: a failure there never loses the other messages. The webhook's sale never runs them.
+ */
+export async function notifyChanges(env, store, { fetchImpl = fetch, sale, games } = {}) {
   const changes = await store.rpc('dashboard_push_changes', {});
-  return deliver(env, store, messages(changes, { sale }), { fetchImpl });
+  const result = await deliver(env, store, messages(changes, { sale }), { fetchImpl });
+  if (sale) return result;
+  try {
+    const more = await notifyAlerts(env, store, { fetchImpl, games });
+    return { sent: result.sent + more.sent, failed: result.failed + more.failed, gone: result.gone + more.gone, messages: [...result.messages, ...more.messages] };
+  } catch (e) {
+    console.error(`regressions: ${e?.message || e}`);
+    return result;
+  }
 }

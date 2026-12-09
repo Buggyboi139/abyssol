@@ -69,7 +69,7 @@ export function openNotifications({ h, icon }) {
     const on = !!(here.sub && info.device);
     if (Notification.permission === 'denied') kids.push(p('Notifications are blocked for this site. Allow them in the browser\'s site settings, then come back.'));
     else if (!on) {
-      kids.push(p('Get a notification on this device when a game gets new players, downloads, sales, ratings, or when a sync breaks.'),
+      kids.push(p('Get a notification on this device when a game gets new players, downloads, sales, ratings, when a sync breaks, or when a number regresses.'),
         h('div', { class: 'dlg-actions' }, button('Turn on', async () => {
           if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications weren\'t allowed.');
           say('Turning on…');
@@ -90,7 +90,14 @@ export function openNotifications({ h, icon }) {
           const box = h('input', { type: 'checkbox', id: `kind-${k.id}`, checked: kinds.has(k.id), onchange: async () => {
             box.disabled = true;
             if (box.checked) kinds.add(k.id); else kinds.delete(k.id);
-            try { await api.pushOn(here.sub.toJSON(), [...kinds], deviceName()); say('Saved.'); }
+            try {
+              const r = await api.pushOn(here.sub.toJSON(), [...kinds], deviceName());
+              // The database keeps only the kinds it knows: a newer one is dropped until its migration is in.
+              if (box.checked && Array.isArray(r?.device?.kinds) && !r.device.kinds.includes(k.id)) {
+                box.checked = false; kinds.delete(k.id);
+                say(k.id === 'alerts' ? 'The database doesn\'t keep this one yet. Until it does, regressions come with Sync problems.' : 'The database doesn\'t keep this one yet.');
+              } else say('Saved.');
+            }
             catch (e) { box.checked = !box.checked; say(explain(e)); }
             box.disabled = false;
           } });

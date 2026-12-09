@@ -271,7 +271,10 @@ it reports for a game, so a new source never sends its history.
 `server/notify.js` words them, and `server/webpush.js` sends them as Web Push
 (RFC 8291 encryption, RFC 8292 VAPID) on Web Crypto alone, from the Pages
 Functions and from the sync alike. A push service that says a device is gone
-(404 or 410) drops it; ten failed rounds in a row drop it too.
+(404 or 410) drops it; ten failed rounds in a row drop it too. Only a browser's
+push service is sent to (FCM, Apple, Mozilla, Windows): `POST /api/push`
+refuses any other endpoint, and `PUSH_HOSTS` (comma-separated hosts) adds a
+local or test one.
 
 Turn it on:
 

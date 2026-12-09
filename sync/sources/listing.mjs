@@ -56,7 +56,15 @@ export const newestVersion = (...vs) => vs.filter((v) => versionParts(v)).reduce
 
 /** The version the last listing pull found on sale, or null. */
 async function lastOnSale(ctx) {
-  try { return ctx.fact ? (await ctx.fact('listing.ios'))?.version || null : null; } catch { return null; }
+  return (await lastListing(ctx))?.version || null;
+}
+
+/** The last listing pull's version and the release time that went with it ({version, released}), or null. */
+async function lastListing(ctx) {
+  try {
+    const f = ctx.fact ? await ctx.fact('listing.ios') : null;
+    return f?.version ? { version: String(f.version), released: f.version_released || null } : null;
+  } catch { return null; }
 }
 
 /**
@@ -160,14 +168,18 @@ export async function run(ctx) {
 
   const live = versions?.find((v) => ON_SALE.test(v.state));
   // App Store Connect's version on sale when it has one; without it, never older than the last pull found (the lookup can lag a release).
-  const onSaleVersion = live && !versionNewer(app.version, live.version) ? live.version : live ? app.version : newestVersion(app.version, await lastOnSale(ctx));
+  const before = await lastListing(ctx);
+  const onSaleVersion = live && !versionNewer(app.version, live.version) ? live.version : live ? app.version : newestVersion(app.version, before?.version);
+  // The release time goes with its own version: the lookup's date is the lookup's version's, so a stale lookup's
+  // date never lands on a newer version kept from the last pull (that one keeps the time the last pull had for it).
+  const versionReleased = onSaleVersion === app.version ? app.currentVersionReleaseDate || null : onSaleVersion === before?.version ? before.released : null;
   const pending = (versions || []).filter((v) => !ON_SALE.test(v.state) && !DONE.test(v.state) && versionNewer(v.version, onSaleVersion));
   ctx.cache.set(`listing:${game.slug}:ios`, { on_sale: onSaleVersion });
 
   const facts = [
     { key: 'listing.ios', value: {
       store: 'App Store', checked_at: new Date(ctx.now).toISOString(), rating, rating_count: count, by_storefront: by, counts, storefronts: fronts,
-      version: onSaleVersion, icon: app.artworkUrl512 || app.artworkUrl100 || null, version_released: app.currentVersionReleaseDate || null, released: app.releaseDate || null,
+      version: onSaleVersion, icon: app.artworkUrl512 || app.artworkUrl100 || null, version_released: versionReleased, released: app.releaseDate || null,
       pending: pending.map(({ version, label, release, created }) => ({ version, label, release, created })),
       reviews_total: reviewsTotal, reviews: reviews || null, connected: versions !== null || reviews !== null,
     } },

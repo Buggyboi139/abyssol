@@ -84,9 +84,25 @@ export async function encrypt(payload, { p256dh, auth }, { local, salt } = {}) {
   return concat(salt, rs, new Uint8Array([asPublic.length]), asPublic, sealed);
 }
 
+// The browsers' push services: Chrome, Edge, Android and the rest of Chromium (FCM), Firefox (Mozilla), Safari on
+// iPhone, iPad and Mac (Apple), and Windows (WNS). A host is one of these or under one. PUSH_HOSTS (comma-separated)
+// adds more, for a local or test push service.
+const PUSH_HOSTS = ['fcm.googleapis.com', 'android.googleapis.com', 'push.services.mozilla.com', 'push.apple.com', 'notify.windows.com'];
+
+/** Whether an endpoint is https on a known push service, so a stored subscription can't send the server anywhere else. */
+export function pushHostOk(endpoint, env = {}) {
+  let u;
+  try { u = new URL(String(endpoint || '')); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return false;
+  const host = u.hostname.toLowerCase();
+  const extra = String(env?.PUSH_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+  return [...PUSH_HOSTS, ...extra].some((d) => host === d || host.endsWith(`.${d}`));
+}
+
 /**
  * Sends one push. Returns { ok, gone, status }: gone is true when the push
  * service says the subscription no longer exists (404 or 410), so it can be forgotten.
+ * A redirect is never followed: the push service answers itself or the send failed.
  */
 export async function sendPush(vapid, sub, message, { fetchImpl = fetch, ttl = 86400, urgency = 'normal', topic } = {}) {
   const endpoint = String(sub.endpoint || '');
@@ -100,7 +116,7 @@ export async function sendPush(vapid, sub, message, { fetchImpl = fetch, ttl = 8
   // A newer push with the same topic replaces one still waiting on the push service.
   if (topic && /^[A-Za-z0-9_-]{1,32}$/.test(topic)) headers.topic = topic;
   let res;
-  try { res = await fetchImpl(endpoint, { method: 'POST', headers, body }); }
+  try { res = await fetchImpl(endpoint, { method: 'POST', headers, body, redirect: 'manual' }); }
   catch { return { ok: false, gone: false, status: 0 }; }
   return { ok: res.status >= 200 && res.status < 300, gone: res.status === 404 || res.status === 410, status: res.status };
 }

@@ -65,7 +65,19 @@ export async function sync({ what = 'all', games = loadGames(), zone = loadZone(
       if (res.status === 'ok' || res.write) {
         try {
           wrote = await store.writeMetrics(res.daily || [], res.hourly || []);
-          if (res.facts?.length) await store.writeFacts(res.facts.map((f) => ({ game_slug: game.slug, key: f.key, value: f.value })));
+          // The diagnostics history has its own table (20261209000100_diagnostics.sql): a database without it loses
+          // the history and nothing else, and the run stays ok. It goes before the facts, because the readout's
+          // fact is the clock that holds the next readout off: when the rows were refused for any other reason
+          // (a timeout, a 5xx), the fact says so (history: 'unsaved') and the next run tries again.
+          let facts = res.facts || [];
+          if (res.diagnostics?.length) {
+            try { await store.writeDiagnostics(res.diagnostics.map((d) => ({ game_slug: game.slug, ...d }))); }
+            catch (e) {
+              res = { ...res, message: `${res.message || ''}. Diagnostics history not saved: ${e.message}` };
+              if (e?.status !== 404) facts = facts.map((f) => (f.key === 'posthog.diagnostics' ? { ...f, value: { ...f.value, history: 'unsaved' } } : f));
+            }
+          }
+          if (facts.length) await store.writeFacts(facts.map((f) => ({ game_slug: game.slug, key: f.key, value: f.value })));
         }
         catch (e) { res = { status: 'error', message: `Pulled, but the database refused the rows: ${e.message}` }; }
       }
@@ -80,7 +92,7 @@ export async function sync({ what = 'all', games = loadGames(), zone = loadZone(
     try { pushed = await notifyChanges(env, store, { fetchImpl }); if (pushed.messages.length) log(`push    ${pushed.messages.length} change${pushed.messages.length > 1 ? 's' : ''}, ${pushed.sent} sent, ${pushed.failed} failed`); }
     catch (e) { log(`push    could not check for changes: ${e.message}`); }
   }
-  return { runs, daily: store.kept.daily, hourly: store.kept.hourly, facts: store.kept.facts, pushed };
+  return { runs, daily: store.kept.daily, hourly: store.kept.hourly, facts: store.kept.facts, diagnostics: store.kept.diagnostics, pushed };
 }
 
 function parseArgs(argv) {
@@ -120,7 +132,7 @@ async function main() {
   // how many rows it wrote: the numbers (revenue, players) go to the database alone. SYNC_LOG=full prints them.
   const quiet = !!process.env.GITHUB_ACTIONS && process.env.SYNC_LOG !== 'full';
   const shown = (status, message) => { const m = String(message || ''); return quiet && status === 'ok' ? (m.includes(':') ? m.split(':')[0] : 'written') : m; };
-  const { runs, daily, hourly, facts } = await sync({ ...o, games, env, fetchImpl, queryGameDb, log: (l) => console.log(l), say: (r) => shown(r.status, r.message) });
+  const { runs, daily, hourly, facts, diagnostics } = await sync({ ...o, games, env, fetchImpl, queryGameDb, log: (l) => console.log(l), say: (r) => shown(r.status, r.message) });
 
   if (o.dryRun) {
     // Totals by source, platform, and key, so a dry run shows what it read.
@@ -130,6 +142,8 @@ async function main() {
     for (const [k, t] of [...tot].sort()) console.log(`  ${k.padEnd(74)} ${String(Math.round(t.sum * 100) / 100).padStart(10)}  (${t.n} days)`);
     if (facts.length) console.log(`\n${facts.length} facts would be written:`);
     for (const f of facts) console.log(`  ${f.game_slug}  ${f.key}  ${JSON.stringify(f.value).slice(0, process.env.SYNC_LOG === 'full' ? 100000 : 700)}`);
+    if (diagnostics.length) console.log(`\n${diagnostics.length} diagnostics snapshots would be written:`);
+    for (const d of diagnostics) console.log(`  ${d.game_slug}  ${d.section}  ${d.window_days}d to ${d.day}  ${JSON.stringify(d.value).slice(0, process.env.SYNC_LOG === 'full' ? 100000 : 700)}`);
   }
   if (process.env.GITHUB_STEP_SUMMARY) {
     const icon = { ok: '✅', skipped: '⏭️', error: '❌' };

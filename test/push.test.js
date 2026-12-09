@@ -77,7 +77,8 @@ test('the push API needs a session, takes a good subscription, and sends a test 
   expect((await post({ subscription: { ...b.sub, endpoint: 'http://push.test/x' } })).status).toBe(400);
   expect((await post({ subscription: { ...b.sub, keys: {} } })).status).toBe(400);
   expect((await post({ subscription: b.sub }, { origin: 'https://evil.test' })).status).toBe(403);
-  expect(await (await post({ subscription: b.sub, device: 'Android · app' })).json()).toEqual({ ok: true, device: { kinds: ['downloads', 'players', 'reviews', 'sales', 'sync'] } });
+  // A new device with no kinds given gets every kind the database knows, regressions (alerts) included.
+  expect(await (await post({ subscription: b.sub, device: 'Android · app' })).json()).toEqual({ ok: true, device: { kinds: ['alerts', 'downloads', 'players', 'reviews', 'sales', 'sync'] } });
   // Kinds it doesn't know are dropped; null keeps what it had.
   expect((await (await post({ subscription: b.sub, kinds: ['sales', 'downloads', 'nonsense'] })).json()).device.kinds).toEqual(['downloads', 'sales']);
   expect((await (await post({ subscription: b.sub, kinds: null })).json()).device.kinds).toEqual(['downloads', 'sales']);

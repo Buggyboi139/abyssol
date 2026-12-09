@@ -19,14 +19,21 @@
       "posthog": {
         "platform_property": "platform", "error_event": "App:Error",
         "cohorts": {
-          "_": "Exact-day retention (sync/sources/posthog.mjs, cohorts). on_sale: when each version went on sale, UTC; a player who started on a version before then, or on a version newer than every one listed, is App Review, TestFlight or Google's pre-launch report and is left out. review_cities: a city whose players on that platform are App Review.",
+          "_": "Exact-day retention and the diagnostics' players (sync/lib/players.mjs, verdict). on_sale: when each version went on sale, UTC; a player who started on a version before then is App Review, TestFlight or Google's pre-launch report and is left out. A version not listed and newer (or older) than every one listed is left out as unlisted, and the sync's message names it: add its time here. On iOS the listing's newest version fills in until it is. review_cities: a city whose players on that platform are App Review.",
           "zone": "America/Chicago",
           "first_event": "FTUE:01_Loaded",
           "on_sale": {
-            "ios": { "1.3.8": "2026-11-25T23:33:00Z", "1.3.9": "2026-11-27T03:30:00Z", "1.3.10": "2026-11-28T15:30:00Z", "1.3.11": "2026-11-30T23:45:00Z", "1.3.12": "2026-12-03T02:32:24Z" },
+            "ios": { "1.3.8": "2026-11-25T23:33:00Z", "1.3.9": "2026-11-27T03:30:00Z", "1.3.10": "2026-11-28T15:30:00Z", "1.3.11": "2026-11-30T23:45:00Z", "1.3.12": "2026-12-03T02:32:24Z", "1.3.13": "2026-12-05T15:05:04Z" },
             "android": { "1.3.9": "2026-11-26T00:00:00Z", "1.3.10": "2026-11-28T17:00:00Z", "1.3.11": "2026-12-01T02:30:00Z", "1.3.12": "2026-12-02T21:30:00Z" }
           },
           "review_cities": { "ios": ["Cupertino"] }
+        },
+        "diagnostics": {
+          "_": "The readout (sync/sources/posthog_diag.mjs, fact posthog.diagnostics). window_days: the history snapshot's window. first_minutes: a first step counts when reached within this many minutes of play. shortage_event: sent when the shop opens for something the player can't afford. done_step: the first-minutes step the alerts call done (unset: the deepest step half the players reach in time). flagships: device labels (the model when the game sends one, else <w>x<h>_<dpr> on iOS and the user agent's model on Android) expected above graphics level 1.",
+          "window_days": 14,
+          "first_minutes": 5,
+          "shortage_event": "Pearls:Short",
+          "flagships": { "ios": ["^430x932_3$", "^440x956_3$", "^402x874_3$", "^1024x1366_2$", "^834x1194_2$", "^834x1210_2$", "^1032x1376_2$"], "android": ["^SM-S9[0-9]{2}", "^Pixel (8|9|10) Pro"] }
         }
       },
       "game_db": {
@@ -52,7 +59,17 @@
       },
       "storefronts": ["us", "ca", "gb", "au", "mx", "sa"],
       "search_terms": ["fishing simulator", "realistic fishing", "bass fishing games", "fly fishing simulator", "boat fishing simulator", "carp fishing", "trout fishing games", "fishing games", "fly fishing", "boat simulator"],
-      "posthog": { "platform_property": "platform", "error_event": "App:Error" },
+      "posthog": {
+        "platform_property": "platform", "error_event": "App:Error",
+        "cohorts": {
+          "_": "As Pearl Tide's. Fill on_sale with each store's on-sale time on launch day, before the statuses go live: with nothing listed every device counts, App Review's and TestFlight's included (iOS's listing time fills in once the listing is live).",
+          "zone": "America/Chicago",
+          "first_event": "FTUE:01_Loaded",
+          "on_sale": { "ios": {}, "android": {} },
+          "review_cities": { "ios": ["Cupertino"] }
+        },
+        "diagnostics": { "window_days": 14, "first_minutes": 5, "flagships": {} }
+      },
       "game_db": {
         "label": "Leaderboards",
         "queries": {

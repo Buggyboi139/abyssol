@@ -25,10 +25,19 @@ export function mockDay(game, platform, date) {
   return { newUsers, dau, sales, revenue, transactions: sales.reduce((a, p) => a + p.n, 0), sessions: Math.round(dau * 1.8), payers: Math.min(newUsers, sales.length ? 1 : 0) };
 }
 
-/** The games as configured, but launched long enough ago that the made-up history is not all from before launch. */
+/**
+ * The games as configured, but launched long enough ago that the made-up history is not all from before launch, and
+ * with on-sale times the mock's own players satisfy (1.3.9 and 1.3.13, long on sale), so the mock's cohorts and
+ * diagnostics don't move with the real release times in config/games.json.
+ */
+export const MOCK_ON_SALE = { '1.3.9': '2020-01-01T00:00:00Z', '1.3.13': '2020-01-01T00:00:00Z' };
 export function mockGames(games, now = Date.now()) {
   const launched = addDays(dayIn(now, ZONE), -MOCK_DAYS);
-  return games.map((g) => ({ ...g, platforms: Object.fromEntries(Object.entries(g.platforms || {}).map(([p, v]) => [p, { ...v, launched }])) }));
+  return games.map((g) => ({
+    ...g,
+    platforms: Object.fromEntries(Object.entries(g.platforms || {}).map(([p, v]) => [p, { ...v, launched }])),
+    ...(g.posthog ? { posthog: { ...g.posthog, cohorts: { ...g.posthog.cohorts, on_sale: { ios: { ...MOCK_ON_SALE }, android: { ...MOCK_ON_SALE } } } } } : {}),
+  }));
 }
 
 export function mockFetch({ today = dayIn(Date.now(), ZONE) } = {}) {
@@ -156,6 +165,15 @@ function posthog(u, body, today) {
   const found = [...q.matchAll(/'(\d{4}-\d\d-\d\d)/g)].map((m) => m[1]);
   const plats = ['ios', 'android'], out = (columns, results) => json({ columns, results });
   const stamp = (t) => new Date(t).toISOString().slice(0, 19).replace('T', ' ');
+  // The diagnostics' queries carry a tag, so they are answered before any match on the query's text.
+  const tag = /^\/\* diag:(\w+) \*\//.exec(q)?.[1];
+  if (tag) {
+    const cast = diagCast(today), offset = +(/ offset (\d+)/.exec(q)?.[1] || 0);
+    if (tag === 'players') return out(DIAG_COLS.players, cast.players);
+    if (tag === 'events') return out(DIAG_COLS.events, offset ? [] : cast.events);
+    if (tag === 'lost') return out(DIAG_COLS.lost, cast.lost);
+    return json({ type: 'validation_error', detail: `the mock has no answer for diag:${tag}` }, 400);
+  }
   if (q.includes('active24')) {
     return out(['platform', 'active24', 'new24', 'back24', 'bought24', 'active', 'fresh', 'back', 'everyone'], plats.map((p) => { const m = mockDay(game, p, today), n = Math.round(m.newUsers * 0.6), a = Math.round(m.dau * 0.7); return [p, m.dau, m.newUsers, m.dau - m.newUsers, m.transactions, a, n, a - n, m.dau * 30]; }));
   }
@@ -236,7 +254,7 @@ function posthog(u, body, today) {
     for (const d of dateRange(found[2], found[3])) for (const p of plats) rows.push([d, p, Math.round(mockDay(game, p, d).dau * 3.1)]);
     return out(['wday', 'platform', 'users'], rows);
   }
-  const dates = dateRange(found[0], addDays(found[1], -1));
+  const dates = found.length >= 2 ? dateRange(found[0], addDays(found[1], -1)) : [];
   if (q.includes("'FTUE:%'")) {
     const rows = [];
     for (const d of dates) for (const p of plats) {
@@ -251,12 +269,104 @@ function posthog(u, body, today) {
       if (rnd(game + p + d + 'e') < 0.4) rows.push([d, p, 'App:Error', int(game + p + d + 'en', 1, 4), 1]);
       // Everyone playing that day sends it, so a day's rows add up to player-days.
       GFX.forEach((share, i) => { const n = Math.round(m.dau * share); if (n) rows.push([d, p, `Gfx:Level:${i + 1}`, n, n]); });
+      // The diagnostics' daily counters, each on a seed of its own so the rows above keep their values.
+      const some = (k, lo, hi) => int(game + p + d + k, lo, hi);
+      for (const [e, n, users] of [['Load:Stopped', some('stop', 0, 1)], ['Help:Stuck:Sea', some('stuck', 0, 2)], ['Pearls:Short', some('short', 0, 4)], ['Store:Error:pearls.pouch', some('err', 0, 1)], ['Store:NotReady:pearls.pouch:loading', some('nr', 0, 1)], ['Gfx:Lite:1', some('lite1', 0, 2)], ['Gfx:Lite:2', some('lite2', 0, 1)]]) if (n) rows.push([d, p, e, n, users ?? n]);
     }
     return out(['day', 'platform', 'event', 'n', 'users'], rows);
   }
-  const rows = [];
-  for (const d of dates) for (const p of plats) { const m = mockDay(game, p, d), loads = Math.round(m.sessions * 0.9); rows.push([d, p, m.dau, m.sessions, loads, 0, loads * (5 + rnd(d + p) * 4), int(d + p + 'x', 0, 2), int(d + p + 'g', 0, 1)]); }
-  return out(['day', 'platform', 'users', 'sessions', 'loads', 'opens', 'load_secs', 'lost', 'lite'], rows);
+  if (q.includes('as load_secs')) {
+    const rows = [];
+    for (const d of dates) for (const p of plats) { const m = mockDay(game, p, d), loads = Math.round(m.sessions * 0.9); rows.push([d, p, m.dau, m.sessions, loads, 0, loads * (5 + rnd(d + p) * 4), int(d + p + 'x', 0, 2), int(d + p + 'g', 0, 1)]); }
+    return out(['day', 'platform', 'users', 'sessions', 'loads', 'opens', 'load_secs', 'lost', 'lite'], rows);
+  }
+  // A query the mock doesn't know fails its step with a message, instead of filling rows with the wrong shape.
+  return json({ type: 'validation_error', detail: 'the mock has no answer for this query' }, 400);
+}
+
+// The diagnostics' players: a small fixed cast, so every number a test expects can be worked out by hand
+// (test/sync-diagnostics.test.js). Times hang off noon in the reporting zone a few days back, and one player is recent.
+export const DIAG_COLS = {
+  players: ['id', 'plat', 'os', 'ua', 'model', 'city', 'country', 'version', 'screen', 'f', 't0', 'v0', 'currency'],
+  events: ['id', 'ts', 'event', 'value', 'version', 'reason', 'currency'],
+  lost: ['id', 'ts', 'prev'],
+};
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15', IPAD_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15';
+const A125_UA = 'Mozilla/5.0 (Linux; Android 14; SM-A125U Build/UP1A.231005.007; wv) AppleWebKit/537.36', EMU_UA = 'Mozilla/5.0 (Linux; Android 14; sdk_gphone64_arm64 Build/UE1A.230829.036; wv) AppleWebKit/537.36';
+export function diagCast(today = dayIn(Date.now(), ZONE), now = Date.now()) {
+  const S = 1000, H = 3600000, noon = (back) => dayStart(addDays(today, -back), ZONE) + 12 * H;
+  const T = noon(3), T2 = noon(5), PRE = noon(20), R = now - 3 * H;
+  const stamp = (t) => new Date(t).toISOString().slice(0, 19).replace('T', ' ');
+  const players = [], events = [], lost = [];
+  const who = (id, { plat, os, ua, screen, t0, v0, version = v0 || '1.3.13', country = 'US', currency = '' }) =>
+    players.push([id, plat, os, ua, '', 'Springfield', country, version, screen ? `Device:Screen:${screen}` : '', t0 == null ? 0 : 1, t0 == null ? '1970-01-01 00:00:00' : stamp(t0), t0 == null ? '' : v0, currency]);
+  const ev = (id, t, event, value = null, version = '1.3.13', currency = '') => events.push([id, stamp(t), event, value, version, '', currency]);
+
+  // Four iPhones that started in the window: first loads of 8, 10, 12 and 40 s, a repeat load the next day.
+  [8, 10, 12, 40].forEach((first, i) => {
+    const id = `d-ios-${i + 1}`, t0 = T + i * 60 * S;
+    who(id, { plat: 'ios', os: 'ios', ua: IPHONE_UA, screen: '393x852_3', t0, v0: '1.3.13' });
+    ev(id, t0, 'Load:Ready', first); ev(id, t0, 'FTUE:01_Loaded', 1); ev(id, t0 + 60 * S, 'FTUE:02_Wardrobe', 60); ev(id, t0 + 90 * S, 'Gfx:Level:4');
+    ev(id, t0 + 200 * S, 'FTUE:03_Gift', 200);
+    if (i < 2) ev(id, t0 + 400 * S, 'FTUE:04_Tapped', 400); // past the first five minutes
+    ev(id, t0 + 24 * H, 'Load:Ready', 4 + i); ev(id, t0 + 24 * H + 90 * S, 'Gfx:Level:4');
+  });
+  ev('d-ios-1', T + 100 * S, 'Shop:Open:wardrobe:short:open', 12); ev('d-ios-1', T + 100 * S, 'Pearls:Short', 40);
+  ev('d-ios-1', T + 110 * S, 'Store:Tap:pearls.pouch'); ev('d-ios-1', T + 112 * S, 'Store:Sheet:pearls.pouch');
+  ev('d-ios-1', T + 130 * S, 'Store:Purchase', null, '1.3.13', 'USD'); ev('d-ios-1', T + 130 * S, 'Store:Bought:pearls.pouch', 18);
+  ev('d-ios-2', T + 60 * S + 150 * S, 'Store:Tap:pearls.handful'); ev('d-ios-2', T + 60 * S + 151 * S, 'Store:Sheet:pearls.handful');
+  ev('d-ios-2', T + 60 * S + 160 * S, 'Store:Error:pearls.handful', 9); ev('d-ios-2', T + 60 * S + 170 * S, 'Store:NotReady:pearls.pouch:loading');
+  ev('d-ios-3', T + 120 * S + 250 * S, 'Help:Stuck:Sea');
+  ev('d-ios-4', T + 180 * S + 260 * S, 'Wardrobe:LeftUnbought', 2);
+
+  // Two iPads (their web view says Mac OS X): first load 30 s, Lite by model (value 0), level 2.
+  for (const j of [0, 1]) {
+    const id = `d-ipad-${j + 1}`, t0 = T2 + j * 60 * S;
+    who(id, { plat: 'ios', os: 'mac os x', ua: IPAD_UA, screen: '810x1080_2', t0, v0: '1.3.13' });
+    ev(id, t0, 'Load:Ready', 30); ev(id, t0, 'Gfx:Lite:1', 0); ev(id, t0, 'FTUE:01_Loaded', 3); ev(id, t0 + 90 * S, 'Gfx:Level:2'); ev(id, t0 + 120 * S, 'FTUE:02_Wardrobe', 120);
+  }
+
+  // A flagship iPhone on 1.3.12 that started before the window: level 3, a loss in play, then Lite 2 on every launch
+  // after it, settling at level 1.
+  who('d-flag-1', { plat: 'ios', os: 'ios', ua: IPHONE_UA, screen: '430x932_3', t0: PRE, v0: '1.3.12' });
+  ev('d-flag-1', PRE, 'Load:Ready', 20, '1.3.12'); ev('d-flag-1', PRE, 'FTUE:01_Loaded', 2, '1.3.12');
+  const L0 = T - 72 * H;
+  ev('d-flag-1', L0, 'Load:Ready', 9, '1.3.12'); ev('d-flag-1', L0 + 30 * S, 'Gfx:Level:3', null, '1.3.12'); ev('d-flag-1', L0 + 60 * S, 'Load:ContextLost', null, '1.3.12');
+  lost.push(['d-flag-1', stamp(L0 + 60 * S), 'Gfx:Level:3']);
+  [[T - 48 * H, 11], [T - 24 * H, 13], [T, 10]].forEach(([t, v]) => { ev('d-flag-1', t, 'Load:Ready', v, '1.3.12'); ev('d-flag-1', t, 'Gfx:Lite:2', 1, '1.3.12'); ev('d-flag-1', t + 90 * S, 'Gfx:Level:1', null, '1.3.12'); });
+
+  // A player from before PostHog (no first launch): a context loss straight after the page was hidden.
+  who('d-bg-1', { plat: 'ios', os: 'ios', ua: IPHONE_UA, screen: '390x844_3', t0: null, version: '1.3.13' });
+  ev('d-bg-1', T + 2 * H, 'Load:Ready', 6); ev('d-bg-1', T + 2 * H + 400 * S, 'Load:ContextLost');
+  lost.push(['d-bg-1', stamp(T + 2 * H + 400 * S), 'Session:Leave:Sea']);
+
+  // Three Android phones in Mexico: first loads 15, 16, 17 s; repeat loads 20, 25, 90 s; one 900 s outlier after a
+  // startup death; a store error, and a shortage that ends in a purchase.
+  [[15, 20], [16, 25], [17, 90]].forEach(([first, again], k) => {
+    const id = `d-and-${k + 1}`, t0 = T + 2 * H + k * 60 * S;
+    who(id, { plat: 'android', os: 'android', ua: A125_UA, screen: '412x915_2.6', t0, v0: '1.3.13', country: 'MX', currency: k === 1 ? 'MXN' : '' });
+    ev(id, t0, 'Load:Ready', first); ev(id, t0, 'FTUE:01_Loaded', 4); ev(id, t0 + 100 * S, 'FTUE:02_Wardrobe', 100); ev(id, t0 + 24 * H, 'Load:Ready', again);
+  });
+  const A3 = T + 2 * H + 120 * S + 25 * H;
+  ev('d-and-3', A3 - S, 'Session:UncleanExit:Loading'); ev('d-and-3', A3, 'Load:Ready', 900);
+  const A1 = T + 2 * H, A2 = T + 2 * H + 60 * S;
+  ev('d-and-1', A1 + 95 * S, 'Store:Tap:pearls.pouch'); ev('d-and-1', A1 + 96 * S, 'Store:Sheet:pearls.pouch'); ev('d-and-1', A1 + 100 * S, 'Store:Error:pearls.pouch', 4);
+  ev('d-and-2', A2 + 80 * S, 'Pearls:Short', 40); ev('d-and-2', A2 + 85 * S, 'Store:Tap:pearls.handful'); ev('d-and-2', A2 + 86 * S, 'Store:Sheet:pearls.handful');
+  ev('d-and-2', A2 + 90 * S, 'Store:Purchase', null, '1.3.13', 'MXN'); ev('d-and-2', A2 + 90 * S, 'Store:Bought:pearls.handful', 4);
+
+  // Left out: an emulator, and a build newer than any on sale.
+  who('d-emu-1', { plat: 'android', os: 'android', ua: EMU_UA, screen: '411x914_2.6', t0: T, v0: '1.3.13' });
+  ev('d-emu-1', T, 'Load:Ready', 5); ev('d-emu-1', T, 'FTUE:01_Loaded', 1);
+  who('d-new-1', { plat: 'ios', os: 'ios', ua: IPHONE_UA, screen: '393x852_3', t0: T, v0: '9.9.9' });
+  ev('d-new-1', T, 'Load:Ready', 3, '9.9.9'); ev('d-new-1', T, 'FTUE:01_Loaded', 1, '9.9.9');
+
+  // One new player in the last day.
+  who('d-recent-1', { plat: 'ios', os: 'ios', ua: IPHONE_UA, screen: '393x852_3', t0: R, v0: '1.3.13' });
+  ev('d-recent-1', R, 'Load:Ready', 11); ev('d-recent-1', R, 'FTUE:01_Loaded', 2); ev('d-recent-1', R + 50 * S, 'FTUE:02_Wardrobe', 50);
+
+  // As PostHog answers: newest first.
+  events.sort((a, b) => (a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : 0));
+  return { players, events, lost };
 }
 
 // ---- App Store Connect ----

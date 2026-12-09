@@ -41,9 +41,23 @@ export const newestFirst = (vs) => [...new Set(vs.map(ver).filter((v) => v !== '
 
 /** A section's value from a dashboard_diagnostics answer: this window's, or (`which` 'prev') the one a window before. */
 export const section = (snap, name, which = 'sections') => obj(obj(obj(obj(snap)?.[which])?.[name])?.value);
-const dayOf = (snap, name, which = 'sections') => obj(obj(obj(snap)?.[which])?.[name])?.day || null;
+// A calendar day as YYYY-MM-DD, or null for anything else (a snapshot's value is any JSON object).
+const dateOnly = (v) => { const s = String(v ?? '').slice(0, 10); return /^\d{4}-\d\d-\d\d$/.test(s) && Number.isFinite(Date.parse(`${s}T00:00:00Z`)) ? s : null; };
+const instant = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? v : null);
+const dayOf = (snap, name, which = 'sections') => dateOnly(obj(obj(obj(snap)?.[which])?.[name])?.day);
 /** Whether the answer holds any section at all. */
 export const hasSection = (snap) => ['load', 'graphics', 'funnel', 'store'].some((k) => section(snap, k));
+
+/**
+ * Whether the snapshot holds anything of one platform's own (its loads, launches, funnel groups, devices or store
+ * rows): a platform still in review shows nothing borrowed from the one that is live.
+ */
+export function hasPlatform(snap, platform) {
+  const load = section(snap, 'load'), gfx = section(snap, 'graphics'), funnel = section(snap, 'funnel'), store = section(snap, 'store');
+  const mine = (rows) => arr(rows).some((r) => r.platform === platform && (r.n == null || count(r.n) > 0) && (r.players == null || count(r.players) > 0));
+  return count(obj(obj(load?.launches)?.[platform])?.n) > 0 || mine(load?.loads) || mine(load?.slowest) || mine(funnel?.groups)
+    || mine(gfx?.levels) || mine(gfx?.flagships_low) || mine(store?.errors) || mine(store?.not_ready);
+}
 
 /** A platform's and version's first and repeat loads ({n, players, p50, p75, p90}), or null for a kind with no row. */
 export function loadsOf(load, platform = 'all', version = '*') {
@@ -52,8 +66,14 @@ export function loadsOf(load, platform = 'all', version = '*') {
   return { first: pick('first'), repeat: pick('repeat') };
 }
 
-/** Launches (Load:Ready) on a platform and version, first and repeat added; for 'all' with no row of its own, the platforms' sum. */
+/**
+ * Launches (Load:Ready) on a platform and version: the snapshot's own count of every launch (`launches`), else (an
+ * older snapshot) first and repeat loads added; for 'all' with no row of its own, the platforms' sum.
+ */
 export function launchesOf(load, platform = 'all', version = '*') {
+  const L = obj(obj(load?.launches)?.[platform]);
+  if (L && version === '*' && num(L.n) != null) return count(L.n);
+  if (L && version !== '*' && obj(L.by_version) && version in L.by_version) return count(L.by_version[version]);
   const { first, repeat } = loadsOf(load, platform, version);
   if (first || repeat) return (first?.n || 0) + (repeat?.n || 0);
   if (platform !== 'all') return null;
@@ -81,15 +101,28 @@ export function stepShares(group) {
   return out;
 }
 
-/** Store failure codes: an error's reason (null today: the games send none, so 'unknown'), a not-ready's why. */
+/** Whether a snapshot's store section carries every failure code with its own players (`reasons`), not just rows. */
+export const hasAllReasons = (store) => Array.isArray(store?.reasons);
+
+/**
+ * Store failure codes: an error's reason (null today: the games send none, so 'unknown'), a not-ready's why. From the
+ * snapshot's complete list (`reasons`: each code once, its players counted once) where it has one; an older snapshot's
+ * are added up from its top rows, which can miss a code and count a player once a product.
+ */
 export function reasonsOf(store, platform = 'all') {
+  const sort = (xs) => xs.filter((r) => r.n > 0).sort((a, b) => b.n - a.n || a.code.localeCompare(b.code));
+  if (hasAllReasons(store)) {
+    return sort(arr(store.reasons).filter((r) => (r.platform ?? 'all') === platform)
+      .map((r) => ({ kind: r.kind === 'not_ready' ? 'not_ready' : 'error', code: r.code ? String(r.code) : 'unknown', n: count(r.n), players: count(r.players) })));
+  }
   const m = new Map(), add = (kind, code, n, players) => {
     const k = `${kind}|${code}`, r = m.get(k) || m.set(k, { kind, code, n: 0, players: 0 }).get(k);
     r.n += n; r.players += players;
   };
-  for (const e of arr(store?.errors)) if (platform === 'all' || e.platform === platform) add('error', e.reason ? String(e.reason) : 'unknown', count(e.n), count(e.players));
-  for (const e of arr(store?.not_ready)) add('not_ready', e.why ? String(e.why) : 'unknown', count(e.n), count(e.players));
-  return [...m.values()].filter((r) => r.n > 0).sort((a, b) => b.n - a.n || a.code.localeCompare(b.code));
+  const mine = (e) => platform === 'all' || e.platform == null || e.platform === platform;
+  for (const e of arr(store?.errors)) if (mine(e)) add('error', e.reason ? String(e.reason) : 'unknown', count(e.n), count(e.players));
+  for (const e of arr(store?.not_ready)) if (mine(e)) add('not_ready', e.why ? String(e.why) : 'unknown', count(e.n), count(e.players));
+  return sort([...m.values()]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -98,16 +131,19 @@ function loadView(cur, prev, platform, none) {
   const { first, repeat } = loadsOf(cur, platform), before = loadsOf(prev, platform);
   const slowest = arr(cur.slowest).filter((r) => platform === 'all' || r.platform === platform).slice(0, 10)
     .map((r) => ({ device: String(r.device || r.form || '?'), form: r.form || null, platform: r.platform || null, n: count(r.n), players: count(r.players), p50: num(r.p50), p90: num(r.p90) }));
-  if (!first && !repeat && !slowest.length) return { empty: none(platform === 'all' ? 'No launches in the window' : `No ${PLATFORM_WORD[platform]} launches in the window`) };
+  const deaths = pair(cur.startup_deaths), stopped = pair(cur.stopped), noStart = pair(cur.no_start);
+  // A window with failures and no timed launch (a renderer that never came up) still shows its failures.
+  const failures = deaths.n + stopped.n + noStart.n > 0;
+  if (!first && !repeat && !slowest.length && !failures && !(launchesOf(cur, platform) > 0)) return { empty: none(platform === 'all' ? 'No launches in the window' : `No ${PLATFORM_WORD[platform]} launches in the window`) };
   const withDelta = (x, b) => x && { ...x, delta: change(x.p90, b?.p90 ?? null, x.n >= DELTA_MIN.loads && (b?.n || 0) >= DELTA_MIN.loads, { upGood: false }) };
   const launches = launchesOf(cur, 'all'), launchesBefore = launchesOf(prev, 'all');
-  const deaths = pair(cur.startup_deaths), deathsBefore = prev ? pair(prev.startup_deaths) : null;
+  const deathsBefore = prev ? pair(prev.startup_deaths) : null;
   const rate = launches > 0 ? deaths.n / launches : null, rateBefore = launchesBefore > 0 && deathsBefore ? deathsBefore.n / launchesBefore : null;
   const versions = newestFirst(arr(cur.loads).filter((r) => r.platform === platform).map((r) => r.version)).slice(0, 6)
     .map((v) => ({ version: v, ...loadsOf(cur, platform, v) }));
   return {
     first: withDelta(first, before.first), repeat: withDelta(repeat, before.repeat), launches: launchesOf(cur, platform),
-    slowest, versions, outliers: count(cur.outliers), stopped: pair(cur.stopped), no_start: pair(cur.no_start),
+    slowest, versions, outliers: count(cur.outliers), stopped, no_start: noStart,
     startup_deaths: { ...deaths, rate, launches, delta: change(rate, rateBefore, launches >= DELTA_MIN.launches && launchesBefore >= DELTA_MIN.launches, { pp: true, upGood: false }) },
     // Stopped, didn't start and quit while loading are counted over both platforms.
     both_platforms: platform !== 'all',
@@ -156,17 +192,19 @@ function funnelView(cur, prev, platform, live, none) {
     // A platform with one form (Android) has nothing to split: its own row is that form.
     : [[platform, groupOf(cur, platform), groupOf(prev, platform), `All ${PLATFORM_WORD[platform]}`], ...(FORMS_OF[platform].length > 1 ? FORMS_OF[platform] : []).map((f) => [f, groupOf(cur, platform, f), groupOf(prev, platform, f), FORMS[f]])];
   const found = picks.filter(([, g]) => count(g?.players) > 0);
-  const keys = [...new Set(found.flatMap(([, g]) => arr(g.steps).map((s) => String(s.key || '')).filter((k) => /^\d/.test(k))))].sort();
+  // The steps of this window and of the one before: a step that lost every player stays on the chart at 0.
+  const keys = [...new Set(found.flatMap(([, g, b]) => [...arr(g.steps), ...arr(b?.steps)].map((s) => String(s.key || '')).filter((k) => /^\d/.test(k))))].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   if (!found.length || !keys.length) return { empty: none('No new players in the window') };
   const classes = found.map(([id, g, b, label]) => {
     const n = count(g.players), shares = stepShares(g), before = stepShares(b), nb = count(b?.players);
     const steps = keys.map((key, i) => {
       const s = arr(g.steps).find((x) => x.key === key), inFirst = count(s?.in_first), ever = count(s?.ever);
+      const share = shares[key] ?? (n ? 0 : null), shareBefore = before[key] ?? (nb ? 0 : null);
       const prevStep = i ? arr(g.steps).find((x) => x.key === keys[i - 1]) : null;
       return {
-        key, label: stepLabel(key), players: inFirst, ever, share: shares[key] ?? (n ? 0 : null), ever_share: n ? Math.min(1, ever / n) : null,
+        key, label: stepLabel(key), players: inFirst, ever, share, ever_share: n ? Math.min(1, ever / n) : null,
         of_prev: prevStep && count(prevStep.in_first) > 0 ? Math.min(1, inFirst / count(prevStep.in_first)) : null,
-        delta: change(shares[key] ?? null, before[key] ?? null, n >= DELTA_MIN.players && nb >= DELTA_MIN.players, { pp: true }),
+        delta: change(share, shareBefore, n >= DELTA_MIN.players && nb >= DELTA_MIN.players, { pp: true }),
       };
     });
     return { id, label, n, steps };
@@ -190,7 +228,9 @@ function storeView(cur, prev, platform, none) {
   const errorRows = arr(cur.errors).filter((r) => platform === 'all' || r.platform === platform)
     .map((r) => ({ sku: String(r.sku || '?'), reason: r.reason ? String(r.reason) : null, platform: r.platform || null, version: r.version || null, n: count(r.n), players: count(r.players), sheet_secs_p50: num(r.sheet_secs_p50) }))
     .filter((r) => r.n > 0).sort((a, b) => b.n - a.n).slice(0, 10);
-  const notReady = arr(cur.not_ready).map((r) => ({ sku: String(r.sku || '?'), why: r.why ? String(r.why) : 'unknown', n: count(r.n), players: count(r.players) })).filter((r) => r.n > 0).sort((a, b) => b.n - a.n).slice(0, 10);
+  // Not-ready rows carry their platform (an older snapshot's don't, and show on every view).
+  const notReady = arr(cur.not_ready).filter((r) => platform === 'all' || r.platform == null || r.platform === platform)
+    .map((r) => ({ sku: String(r.sku || '?'), why: r.why ? String(r.why) : 'unknown', platform: r.platform || null, n: count(r.n), players: count(r.players) })).filter((r) => r.n > 0).sort((a, b) => b.n - a.n).slice(0, 10);
   const s = obj(cur.shortage);
   const shortage = s ? {
     event: s.event || null, n: count(s.n), players: count(s.players), short_p50: num(s.short_p50), opens_short: count(s.opens_short), opens_browse: count(s.opens_browse),
@@ -213,17 +253,20 @@ function storeView(cur, prev, platform, none) {
  * is none to read (the migration isn't in, or the read failed). `live` is the game's live platforms; `why` is
  * buildGame's reason for an empty panel.
  */
-export function buildDiagnostics(snap, { platform = 'all', live = ['ios', 'android'], why = null } = {}) {
-  const missing = why ? why(['posthog'], 'No snapshot yet') : { kind: 'none', badge: 'No snapshot yet', text: '' };
+export function buildDiagnostics(snap, { platform = 'all', live = ['ios', 'android'], why = null, unavailable = false } = {}) {
+  const missing = unavailable ? { kind: 'none', badge: 'Could not read the snapshot', text: 'The database didn\'t answer for the diagnostics this time.' }
+    : why ? why(['posthog'], 'No snapshot yet') : { kind: 'none', badge: 'No snapshot yet', text: '' };
   // A section that is there but has nothing for this view says so plainly, whatever the game's state.
   const none = (badge) => ({ kind: 'none', badge, text: '' });
   const cur = (k) => section(snap, k), before = (k) => section(snap, k, 'prev');
   const head = cur('load') || cur('graphics') || cur('funnel') || cur('store');
   const name = ['load', 'graphics', 'funnel', 'store'].find((k) => cur(k));
   const sections = ['load', 'graphics', 'funnel', 'store'].map(cur).filter(Boolean);
+  // Dates are checked here, at the boundary: a value's own from/to can be anything, and the typed SQL day stands in.
+  const to = dateOnly(head?.to) || dayOf(snap, name);
   return {
     window_days: num(snap?.window_days) || num(head?.window_days) || WINDOW_DAYS,
-    from: head?.from || null, to: head?.to || dayOf(snap, name) || null, as_of: head?.as_of || null,
+    from: to ? dateOnly(head?.from) : null, to, as_of: instant(head?.as_of),
     prev_to: name ? dayOf(snap, name, 'prev') : null,
     players: head ? count(head.players) : null, excluded: obj(head?.excluded),
     truncated: sections.some((s) => s.truncated === true),

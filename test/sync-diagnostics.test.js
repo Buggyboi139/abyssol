@@ -7,8 +7,10 @@ import { makeDb, dbFetch, rpc, LOCAL_KEY } from '../scripts/localdb.mjs';
 import { sync } from '../sync/run.mjs';
 import { loadGames, gameRows } from '../sync/lib/config.mjs';
 import { mockFetch, mockEnv, mockGames, diagCast, DIAG_COLS, MOCK_ON_SALE } from '../sync/mock/fetch.mjs';
-import { verdict, classOf, deviceOf, quantile, screenOf, platformFrom } from '../sync/lib/players.mjs';
-import { build, settings, doneStep } from '../sync/sources/posthog_diag.mjs';
+import fs from 'node:fs';
+import { PGlite } from '@electric-sql/pglite';
+import { verdict, classOf, deviceOf, quantile, screenOf, platformFrom, ms } from '../sync/lib/players.mjs';
+import { build, settings, doneStep, prepare, queries, pull } from '../sync/sources/posthog_diag.mjs';
 import { dayIn } from '../server/zone.js';
 
 const DB = 'http://db.test', ZONE = 'America/Los_Angeles', H = 3600000, DAYMS = 86400000;
@@ -90,9 +92,12 @@ test('the readout from a fixed cast: loads, graphics, the first five minutes and
   expect(row('all', '1.3.12', 'first')).toBeUndefined(); // a kind with no launches has no row
   expect(load).toMatchObject({ outliers: 1, stopped: { n: 0, players: 0 }, no_start: { n: 0, players: 0 }, slowest: [] });
   expect(load.startup_deaths).toEqual({ n: 1, players: 1, by_version: { '1.3.13': 1, '1.3.12': 0 } });
+  // Every launch, the 900 s one the percentiles leave out too: 23, the rates' denominator.
+  expect(load.launches).toEqual({ all: { n: 23, players: 12, by_version: { '1.3.13': 19, '1.3.12': 4 } }, ios: { n: 16, players: 9, by_version: { '1.3.13': 12, '1.3.12': 4 } }, android: { n: 7, players: 3, by_version: { '1.3.13': 7 } } });
 
   const gfx = at('graphics');
   expect(gfx.context_lost).toEqual({ play: { n: 1, players: 1 }, background: { n: 1, players: 1 }, loading: { n: 0, players: 0 }, by_version: { '1.3.13': { play: 0, background: 1, loading: 0 }, '1.3.12': { play: 1, background: 0, loading: 0 } } });
+  expect(gfx.lost_split).toBe(true);
   expect(gfx.midplay_deaths).toEqual({ n: 0, players: 0 });
   // The iPads are Lite 1 by model; the flagship went Lite 2 after a loss and stayed on it both launches since.
   expect(gfx.lite).toEqual({ 1: { players: 2, by_model: 2, launches_after: 0, launches_lite: 0, sticky: null }, 2: { players: 1, by_model: 0, launches_after: 2, launches_lite: 2, sticky: 1 } });
@@ -110,6 +115,8 @@ test('the readout from a fixed cast: loads, graphics, the first five minutes and
   expect(g('all').players).toBe(10);
   expect(g('all').steps).toEqual([{ key: '01_Loaded', in_first: 10, ever: 10 }, { key: '02_Wardrobe', in_first: 10, ever: 10 }, { key: '03_Gift', in_first: 4, ever: 4 }, { key: '04_Tapped', in_first: 0, ever: 2 }]);
   expect([g('ios', 'iphone').players, g('ios', 'ipad').players, g('android', 'android').players]).toEqual([5, 2, 3]);
+  // A step nobody on Android reached is there at 0, not missing, so a step that loses everyone shows up as a drop.
+  expect(g('android').steps).toEqual([{ key: '01_Loaded', in_first: 3, ever: 3 }, { key: '02_Wardrobe', in_first: 3, ever: 3 }, { key: '03_Gift', in_first: 0, ever: 0 }, { key: '04_Tapped', in_first: 0, ever: 0 }]);
 
   const store = at('store');
   expect(store.funnel).toEqual({ open: 1, tap: 4, sheet: 4, bought: 2, cancel: 0, pending: 0, error: 2, not_ready: 1 });
@@ -118,7 +125,10 @@ test('the readout from a fixed cast: loads, graphics, the first five minutes and
     { sku: 'pearls.handful', reason: null, platform: 'ios', version: '1.3.13', n: 1, players: 1, sheet_secs_p50: 9 },
     { sku: 'pearls.pouch', reason: null, platform: 'android', version: '1.3.13', n: 1, players: 1, sheet_secs_p50: 4 },
   ]);
-  expect(store.not_ready).toEqual([{ sku: 'pearls.pouch', why: 'loading', n: 1, players: 1 }]);
+  expect(store.not_ready).toEqual([{ sku: 'pearls.pouch', why: 'loading', platform: 'ios', n: 1, players: 1 }]);
+  // Every failure code once a view, its players counted once (not a top-ten list of product rows).
+  expect(store.reasons.filter((r) => r.platform === 'all')).toEqual([{ platform: 'all', kind: 'error', code: 'unknown', n: 2, players: 2 }, { platform: 'all', kind: 'not_ready', code: 'loading', n: 1, players: 1 }]);
+  expect(store.reasons.filter((r) => r.platform === 'android')).toEqual([{ platform: 'android', kind: 'error', code: 'unknown', n: 1, players: 1 }]);
   expect(store.shortage).toEqual({ event: 'Pearls:Short', n: 2, players: 2, short_p50: 40, opens_short: 1, opens_browse: 0, from: { wardrobe: 1 }, then_tapped: 2, then_bought: 2, left_unbought: { n: 1, players: 1 } });
   // The currency split stays in the fact's ranges.
   expect(fact.ranges['7d'].all.cur.store.currency).toEqual([{ currency: 'USD', taps: 2, sheets: 2, bought: 1, errors: 1, cancels: 0 }, { currency: 'MXN', taps: 2, sheets: 2, bought: 1, errors: 1, cancels: 0 }]);
@@ -289,4 +299,126 @@ test('the mock answers a query it does not know with an error, not with rows of 
   expect((await r.json()).detail).toMatch(/no answer/);
   const tagged = await mockFetch()('https://us.posthog.com/api/projects/1/query/', { method: 'POST', body: JSON.stringify({ query: { kind: 'HogQLQuery', query: '/* diag:nope */ select 1' } }) });
   expect(tagged.status).toBe(400);
+});
+
+test('times keep the zone they name: an offset is that instant, and only a time with no zone is UTC', () => {
+  expect(ms('2026-12-08T09:10:00-06:00')).toBe(Date.parse('2026-12-08T15:10:00Z'));
+  expect(ms('2026-12-08T09:10:00.123456-06:00')).toBe(Date.parse('2026-12-08T15:10:00.123Z'));
+  expect(ms('2026-12-08 09:10:00-0600')).toBe(Date.parse('2026-12-08T15:10:00Z'));
+  expect(ms('2026-12-08T20:40:00+05:30')).toBe(Date.parse('2026-12-08T15:10:00Z'));
+  expect(ms('2026-12-08T15:10:00+00')).toBe(Date.parse('2026-12-08T15:10:00Z'));
+  expect(ms('2026-12-08T15:10:00Z')).toBe(Date.parse('2026-12-08T15:10:00Z'));
+  expect(ms('2026-12-08 15:10:00')).toBe(Date.parse('2026-12-08T15:10:00Z')); // ClickHouse's, no zone: UTC
+  expect(ms('2026-12-08T15:10:00.5')).toBe(Date.parse('2026-12-08T15:10:00.500Z'));
+  expect(ms('2026-12-08')).toBe(Date.parse('2026-12-08T00:00:00Z'));
+  expect(ms(1765206600000)).toBe(1765206600000);
+  expect([ms(null), ms('')].every(Number.isNaN)).toBe(true);
+  // Pearl Tide's 1.3.13 went on sale at 15:05:04Z: a first launch at 09:10 in Chicago is five minutes after, a player.
+  const onSale = { ios: { '1.3.13': '2026-12-05T15:05:04Z' } };
+  expect(verdict({ id: 'p', platform: 'ios', version: '1.3.13', t0: ms('2026-12-05T09:10:00-06:00') }, { onSale })).toBe('player');
+  expect(verdict({ id: 'p', platform: 'ios', version: '1.3.13', t0: ms('2026-12-05T09:00:00-06:00') }, { onSale })).toBe('review');
+});
+
+test('a row that says iPad is an iPad, screen or no screen; the cohorts\' first-launch evidence decides who is a player', () => {
+  expect(classOf('ios', '', 'ipados', 'iPadOS', 'iPad14,5')).toBe('ipad');
+  expect(classOf('ios', '', 'ios', 'ios', 'iPad14,5')).toBe('ipad');
+  expect(classOf('ios', '', 'ios', 'ios', 'iPhone16,2')).toBe('iphone');
+  const now = steadyNow(), today = dayIn(now, ZONE), t = now - 2 * DAYMS, s = (x) => new Date(x).toISOString().slice(0, 19).replace('T', ' ');
+  const base = { os: 'ios', ua: 'Mozilla/5.0 (iPhone)', model: '', country: 'US', version: '1.3.13', screen: '', f: 1, t0: s(t), v0: '1.3.13', currency: '' };
+  const players = [
+    // An iPad with no screen event: its platform, OS and model all say so.
+    { ...base, id: 'pad', plat: 'iPadOS', os: 'ipados', model: 'iPad14,5', city: 'Austin', plat0: 'iPadOS', os0: 'ipados', ua0: 'Mozilla/5.0 (iPad)', city0: 'Austin' },
+    // Started in Cupertino (App Review), seen since in Oakland: the cohorts leave them out, and so do the diagnostics.
+    { ...base, id: 'rev', plat: 'ios', city: 'Oakland', plat0: 'ios', os0: 'ios', ua0: base.ua, city0: 'Cupertino' },
+  ];
+  const events = players.map((p) => ({ id: p.id, ts: s(t), event: 'Load:Ready', value: 9, version: '1.3.13' }));
+  const S = prepare({ players, events }, { rules: RULES, live: new Set(['ios']) });
+  expect(S.who.get('pad')).toMatchObject({ platform: 'ios', cls: 'ipad' });
+  expect(S.who.has('rev')).toBe(false);
+  expect(S.excluded.review).toBe(1);
+});
+
+test('the events page by a cursor on (timestamp, uuid), never OFFSET, and every row comes back once', async () => {
+  const cfg = settings(pearl()), q = queries({ P: 'p', scan: 'timestamp >= x', first: cfg.first_event, shortage: cfg.shortage_event, cap: 2, at: (t) => `T${t}` });
+  for (const sql of [q.players, q.events(), q.events({ tus: '1765206600123456', uid: '00000000-0000-7000-8000-000000000001' }), q.lost]) expect(sql).not.toMatch(/\boffset\b/i);
+  expect(q.events({ tus: '1765206600123456', uid: '00000000-0000-7000-8000-000000000001' })).toContain("timestamp < T1765206601000 and (toUnixTimestamp64Micro(timestamp) < 1765206600123456 or (toUnixTimestamp64Micro(timestamp) = 1765206600123456 and uuid < toUUID('00000000-0000-7000-8000-000000000001')))");
+  // A cursor that isn't a time and a uuid never reaches a query.
+  expect(() => q.events({ tus: '1 or 1=1', uid: 'x' })).toThrow(/without its timestamp and uuid/);
+
+  // Against the mock (which refuses OFFSET as PostHog does), 20 rows a page: every event, once, in order.
+  const fake = mockFetch(), sent = [];
+  const hogql = async (query) => {
+    sent.push(query);
+    const r = await fake('https://us.posthog.com/api/projects/1/query/', { method: 'POST', body: JSON.stringify({ query: { kind: 'HogQLQuery', query } }) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.json()).detail}`);
+    const j = await r.json(); return j.results.map((x) => Object.fromEntries(j.columns.map((c, i) => [c, x[i]])));
+  };
+  const all = diagCast(dayIn(Date.now(), ZONE)).events.length;
+  const paged = await pull({ hogql, P: 'p', scan: 'timestamp >= x', cfg, cap: 20, pages: 1000 });
+  expect(paged.events).toHaveLength(all);
+  expect(new Set(paged.events.map((e) => e.uid)).size).toBe(all);
+  expect(paged.events.map((e) => +e.tus)).toEqual(paged.events.map((e) => +e.tus).sort((a, b) => b - a));
+  expect(paged.truncated).toBe(false);
+  expect(sent.filter((x) => x.startsWith('/* diag:events */'))).toHaveLength(Math.ceil(all / 20) + (all % 20 ? 0 : 1));
+  // Out of pages: what came is kept, and the readout says it was cut short.
+  expect(await pull({ hogql, P: 'p', scan: 'timestamp >= x', cfg, cap: 20, pages: 3 })).toMatchObject({ truncated: true, events: { length: 60 } });
+
+  // The mock answers OFFSET, OFFSET 0 included, with PostHog's validation error.
+  const ask = (query) => fake('https://us.posthog.com/api/projects/1/query/', { method: 'POST', body: JSON.stringify({ query: { kind: 'HogQLQuery', query } }) });
+  for (const bad of [`${q.events()} offset 0`, 'select 1 limit 1 OFFSET 50000']) {
+    const r = await ask(bad);
+    expect(r.status).toBe(400);
+    expect((await r.json()).detail).toMatch(/OFFSET is not allowed/);
+  }
+  expect((await (await ask("/* diag:nope */ select 1 where event = 'offset'")).json()).detail).toMatch(/no answer/); // a quoted word is not the clause
+});
+
+test('a throttled readout is not a success: a PostHog that refuses every query is an error, not ok', async () => {
+  await forgetReadout();
+  const now = steadyNow();
+  expect((await posthogSync({ now })).runs[0].status).toBe('ok');
+  // A minute on, the readout's clock holds the diagnostics off, and PostHog answers 401 to everything.
+  const down = (f) => (url, opts) => (String(url).includes('posthog.com') ? new Response('{"detail":"bad key"}', { status: 401 }) : f(url, opts));
+  const { runs } = await posthogSync({ now: now + 60000, wrap: down });
+  expect(runs[0].status).toBe('error');
+  expect(runs[0].message).toMatch(/actives: HTTP 401/);
+});
+
+test('a readout whose history the database refused is read and written again on the next run, not held off for the hour', async () => {
+  await forgetReadout();
+  await pg.query(`delete from game_diagnostics where game_slug = 'pearl-tide'`);
+  const now = steadyNow();
+  const refuse = (f) => (url, opts) => (String(url).endsWith('/rpc/dashboard_upsert_diagnostics') ? new Response('{"message":"canceling statement due to statement timeout"}', { status: 400 }) : f(url, opts));
+  const first = await posthogSync({ now, wrap: refuse });
+  expect(first.runs[0].status).toBe('ok');
+  expect(first.runs[0].message).toMatch(/Diagnostics history not saved: HTTP 400/);
+  expect((await rpc(pg, 'dashboard_fact', { p_slug: 'pearl-tide', p_key: 'posthog.diagnostics' })).history).toBe('unsaved');
+  // Fifteen minutes on: the readout runs again and its rows land.
+  const again = await posthogSync({ now: now + 15 * 60000 });
+  expect(again.runs[0].message).not.toMatch(/not saved/);
+  expect((await pg.query(`select count(*)::int as n from game_diagnostics where game_slug = 'pearl-tide'`)).rows[0].n).toBe(4);
+  const fact = await rpc(pg, 'dashboard_fact', { p_slug: 'pearl-tide', p_key: 'posthog.diagnostics' });
+  expect(fact.as_of).toBe(new Date(now + 15 * 60000).toISOString());
+  expect(fact.history).toBeUndefined();
+});
+
+test('the service role can read and write the diagnostics history and claim alert state on a database with Supabase\'s roles', async () => {
+  const db = new PGlite();
+  // As on Supabase: the roles exist, the service role bypasses row level security, and no table is granted by default.
+  await db.exec('create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;');
+  for (const f of fs.readdirSync('supabase/migrations').filter((f) => f.endsWith('.sql')).sort()) await db.exec(fs.readFileSync(`supabase/migrations/${f}`, 'utf8'));
+  await db.exec(`insert into games (slug, display_name) values ('g1', 'G')`);
+  await db.exec('set role service_role');
+  const one = async (sql) => (await db.query(sql)).rows[0].r;
+  expect(await one(`select public.dashboard_upsert_diagnostics('[{"game_slug":"g1","section":"load","window_days":14,"day":"2026-12-08","value":{"a":1}}]'::jsonb) as r`)).toBe(1);
+  expect((await one(`select public.dashboard_diagnostics('g1', 14, null) as r`)).sections.load.value).toEqual({ a: 1 });
+  expect(await one(`select public.dashboard_alerts_claim('g1', 0, '{"rev":1,"firing":{}}'::jsonb) as r`)).toBe(true);
+  expect(await one(`select public.dashboard_alerts_claim('g1', 0, '{"rev":1,"firing":{}}'::jsonb) as r`)).toBe(false); // already claimed at rev 0
+  expect(await one(`select public.dashboard_alerts_claim('g1', 1, '{"rev":2,"firing":{}}'::jsonb) as r`)).toBe(true);
+  expect(await one(`select public.dashboard_push_kinds() as r`)).toContain('alerts');
+  await db.exec('reset role');
+  // anon and authenticated still can't.
+  await db.exec('set role anon');
+  await expect(db.query(`select public.dashboard_diagnostics('g1', 14, null)`)).rejects.toThrow(/permission denied/);
+  await db.exec('reset role');
 });

@@ -16,6 +16,8 @@
 //     the one before (`watch`). Nothing on the dashboard reads `ranges` or `watch` yet.
 //
 // Three queries, each tagged with a comment the mock routes on: diag:players, diag:events (paged) and diag:lost.
+// The events page by a cursor on (timestamp, uuid), never OFFSET: PostHog refuses any OFFSET (OFFSET 0 included)
+// from a personal API key.
 import { addDays, DAY, RANGES } from '../lib/util.mjs';
 import { dayStart } from '../../server/zone.js';
 import { verdict, platformFrom, classOf, deviceOf, screenOf, quantile, secs, vcmp, ms, clean } from '../lib/players.mjs';
@@ -46,6 +48,8 @@ export function settings(game) {
     shortage_event: D.shortage_event || null,
     done_step: D.done_step || null,
     flagships: {},
+    // Steps the funnel always lists, reached or not (FTUE step ids, e.g. "02_Swam"), beside every step seen in the scan.
+    funnel_steps: (Array.isArray(D.funnel_steps) ? D.funnel_steps : []).map(String).filter((k) => /^\d/.test(k)),
   };
   for (const v of [out.first_event, out.shortage_event]) if (v && /['\\]/.test(v)) throw new Error('config/games.json: posthog.diagnostics or cohorts has characters a query cannot hold');
   for (const [p, list] of Object.entries(D.flagships || {})) {
@@ -54,49 +58,74 @@ export function settings(game) {
   return out;
 }
 
-/** The three queries. `scan` is the timestamp predicate for the widest span the readout needs. */
-export function queries({ P, scan, first, shortage }) {
-  const names = ['Load:Ready', 'Load:Stopped', 'Load:NoRenderer', 'Load:Error', 'Wardrobe:LeftUnbought', ...(shortage ? [shortage] : [])].map((e) => `'${e}'`).join(', ');
-  return {
-    players: `/* diag:players */ select distinct_id as id, argMax(${P}, timestamp) as plat, argMax(lower(toString(properties.$os)), timestamp) as os, argMax(toString(properties.$raw_user_agent), timestamp) as ua, argMax(toString(properties.device_model), timestamp) as model, argMax(toString(properties.$geoip_city_name), timestamp) as city, argMax(toString(properties.$geoip_country_code), timestamp) as country, argMax(toString(properties.app_version), timestamp) as version, argMaxIf(event, timestamp, event like 'Device:Screen:%') as screen, countIf(event = '${first}') as f, minIf(timestamp, event = '${first}') as t0, argMinIf(toString(properties.app_version), timestamp, event = '${first}') as v0, argMaxIf(toString(properties.currency), timestamp, event = 'Store:Purchase') as currency from events where ${scan} group by distinct_id limit ${ROW_CAP}`,
-    events: (offset) => `/* diag:events */ select distinct_id as id, timestamp as ts, event, toFloat(properties.value) as value, toString(properties.app_version) as version, toString(properties.reason) as reason, toString(properties.currency) as currency from events where ${scan} and (event in (${names}) or event like 'Load:ContextLost%' or event like 'Session:UncleanExit:%' or event like 'Gfx:Level:%' or event like 'Gfx:Lite:%' or event like 'Gfx:Drop:%' or event like 'FTUE:%' or (event like 'Store:%' and event not like 'Store:State%') or event like 'Shop:Open:%' or event like 'Help:Stuck:%') order by timestamp desc, distinct_id, event limit ${ROW_CAP} offset ${offset}`,
-    // Each context loss and the game event just before it: a loss straight after Session:Leave (sent as the page
-    // is hidden; nothing is sent on the way back) happened in the background or on the return.
-    lost: `/* diag:lost */ select id, ts, prev from (select distinct_id as id, timestamp as ts, event, lagInFrame(event, 1, '') over (partition by distinct_id order by timestamp rows between unbounded preceding and unbounded following) as prev from events where ${scan} and event not like '$%' and distinct_id in (select distinct_id from events where ${scan} and event like 'Load:ContextLost%')) where event like 'Load:ContextLost%' limit ${ROW_CAP}`,
-  };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The events page after a row: its microsecond timestamp and uuid, checked before they go into a query. */
+export function cursorOf(row) {
+  const tus = String(row?.tus ?? ''), uid = String(row?.uid ?? '');
+  if (!/^\d{1,19}$/.test(tus) || !UUID.test(uid)) throw new Error('diag:events: a row came back without its timestamp and uuid, so the next page can\'t be asked for');
+  return { tus, uid };
 }
 
-/** Runs the queries. Returns the raw rows and whether any answer hit the row cap. */
-export async function pull({ hogql, P, scan, cfg }) {
-  const q = queries({ P, scan, first: cfg.first_event, shortage: cfg.shortage_event });
+/**
+ * The three queries. `scan` is the timestamp predicate for the widest span the readout needs. `events(after)` is one
+ * page, newest first: with `after` ({tus, uid} of the last row of the page before), the rows after it. `at` (optional)
+ * writes a time as a query literal, for a coarse upper bound the index can use.
+ */
+export function queries({ P, scan, first, shortage, cap = ROW_CAP, at = null }) {
+  const names = ['Load:Ready', 'Load:Stopped', 'Load:NoRenderer', 'Load:Error', 'Wardrobe:LeftUnbought', ...(shortage ? [shortage] : [])].map((e) => `'${e}'`).join(', ');
+  return {
+    players: `/* diag:players */ select distinct_id as id, argMax(${P}, timestamp) as plat, argMax(lower(toString(properties.$os)), timestamp) as os, argMax(toString(properties.$raw_user_agent), timestamp) as ua, argMax(toString(properties.device_model), timestamp) as model, argMax(toString(properties.$geoip_city_name), timestamp) as city, argMax(toString(properties.$geoip_country_code), timestamp) as country, argMax(toString(properties.app_version), timestamp) as version, argMaxIf(event, timestamp, event like 'Device:Screen:%') as screen, countIf(event = '${first}') as f, minIf(timestamp, event = '${first}') as t0, argMinIf(toString(properties.app_version), timestamp, event = '${first}') as v0, argMinIf(${P}, timestamp, event = '${first}') as plat0, argMinIf(lower(toString(properties.$os)), timestamp, event = '${first}') as os0, argMinIf(toString(properties.$raw_user_agent), timestamp, event = '${first}') as ua0, argMinIf(toString(properties.$geoip_city_name), timestamp, event = '${first}') as city0, argMaxIf(toString(properties.currency), timestamp, event = 'Store:Purchase') as currency from events where ${scan} group by distinct_id limit ${cap}`,
+    events: (after = null) => `/* diag:events */ select distinct_id as id, timestamp as ts, toUnixTimestamp64Micro(timestamp) as tus, toString(uuid) as uid, event, toFloat(properties.value) as value, toString(properties.app_version) as version, toString(properties.reason) as reason, toString(properties.currency) as currency from events where ${scan}${after ? ` and ${keyset(after)}` : ''} and (event in (${names}) or event like 'Load:ContextLost%' or event like 'Session:UncleanExit:%' or event like 'Gfx:Level:%' or event like 'Gfx:Lite:%' or event like 'Gfx:Drop:%' or event like 'FTUE:%' or (event like 'Store:%' and event not like 'Store:State%') or event like 'Shop:Open:%' or event like 'Help:Stuck:%') order by timestamp desc, uuid desc limit ${cap}`,
+    // Each context loss and the game event just before it: a loss straight after Session:Leave (sent as the page
+    // is hidden; nothing is sent on the way back) happened in the background or on the return.
+    lost: `/* diag:lost */ select id, ts, prev from (select distinct_id as id, timestamp as ts, event, lagInFrame(event, 1, '') over (partition by distinct_id order by timestamp rows between unbounded preceding and unbounded following) as prev from events where ${scan} and event not like '$%' and distinct_id in (select distinct_id from events where ${scan} and event like 'Load:ContextLost%')) where event like 'Load:ContextLost%' limit ${cap}`,
+  };
+  function keyset(after) {
+    const { tus, uid } = cursorOf(after), T = `toUnixTimestamp64Micro(timestamp)`;
+    const coarse = at ? `timestamp < ${at(Math.floor(Number(tus) / 1e6) * 1000 + 1000)} and ` : '';
+    return `${coarse}(${T} < ${tus} or (${T} = ${tus} and uuid < toUUID('${uid}')))`;
+  }
+}
+
+/**
+ * Runs the queries. Returns the raw rows, whether any answer hit the row cap, and whether the context losses could
+ * be split by what came before them (`lost_ok`).
+ */
+export async function pull({ hogql, P, scan, cfg, at = null, cap = ROW_CAP, pages = MAX_PAGES }) {
+  const q = queries({ P, scan, first: cfg.first_event, shortage: cfg.shortage_event, cap, at });
   const players = await hogql(q.players);
   const events = [];
-  let truncated = players.length >= ROW_CAP, page = 0;
-  for (; page < MAX_PAGES; page++) {
-    const r = await hogql(q.events(page * ROW_CAP));
+  let truncated = players.length >= cap, after = null, full = true;
+  for (let page = 0; page < pages && full; page++) {
+    const r = await hogql(q.events(after));
     events.push(...r);
-    if (r.length < ROW_CAP) break;
+    full = r.length >= cap;
+    if (full) after = cursorOf(r[r.length - 1]);
   }
-  if (page === MAX_PAGES) truncated = true;
+  if (full) truncated = true;
   const notes = [];
-  let lost = [];
-  try { lost = await hogql(q.lost); if (lost.length >= ROW_CAP) truncated = true; }
-  catch (e) { notes.push(`Context losses not split by background: ${e.message}`.slice(0, 200)); }
-  return { players, events, lost, truncated, notes };
+  let lost = [], lostOk = true;
+  try { lost = await hogql(q.lost); if (lost.length >= cap) { truncated = true; lostOk = false; } }
+  catch (e) { lostOk = false; notes.push(`Context losses not split by background: ${e.message}`.slice(0, 200)); }
+  return { players, events, lost, truncated, notes, lost_ok: lostOk };
 }
 
 /**
  * Raw rows to players and their events, with the player rules applied. `rules`: { listed, onSale, cities } as
  * verdict() takes them. Players on a platform that isn't live are dropped without a count.
  */
-export function prepare({ players: rawPlayers, events: rawEvents, lost: rawLost = [] }, { rules, live }) {
+export function prepare({ players: rawPlayers, events: rawEvents, lost: rawLost = [] }, { rules, live, steps = [] }) {
   const excluded = { listed: 0, emulator: 0, review: 0, unlisted: 0 }, who = new Map(), unlisted = new Set();
   for (const x of rawPlayers) {
-    const platform = platformFrom(x.plat, x.os);
+    const f = +x.f > 0;
+    // The evidence the cohorts judge by (sync/sources/posthog.mjs): what the first-launch event said, where there is
+    // one, so the two never disagree about a player; else the latest seen.
+    const first = (a, b) => (f && clean(a) ? clean(a) : clean(b));
+    const platform = platformFrom(first(x.plat0, x.plat), first(x.os0, x.os));
     if (!live.has(platform)) continue;
-    const f = +x.f > 0, t0 = f ? ms(x.t0) : NaN, v0 = f ? clean(x.v0) : '', version = clean(x.version);
+    const t0 = f ? ms(x.t0) : NaN, v0 = f ? clean(x.v0) : '', version = clean(x.version);
     const screen = screenOf(x.screen), id = String(x.id);
-    const why = verdict({ id, platform, version: v0 || version, t0: Number.isFinite(t0) ? t0 : undefined, ua: clean(x.ua), city: clean(x.city) }, rules);
+    const why = verdict({ id, platform, version: v0 || version, t0: Number.isFinite(t0) ? t0 : undefined, ua: first(x.ua0, x.ua), city: first(x.city0, x.city) }, rules);
     if (why !== 'player') {
       excluded[why] = (excluded[why] || 0) + 1;
       if (why === 'unlisted') unlisted.add(`${platform === 'ios' ? 'iOS' : 'Android'} ${v0 || version}`);
@@ -104,19 +133,21 @@ export function prepare({ players: rawPlayers, events: rawEvents, lost: rawLost 
     }
     const country = clean(x.country).toUpperCase();
     who.set(id, {
-      id, platform, cls: classOf(platform, screen, clean(x.os)), device: deviceOf({ platform, model: clean(x.model), ua: clean(x.ua), screen }),
+      id, platform, cls: classOf(platform, screen, clean(x.os), clean(x.plat), clean(x.plat0), clean(x.os0), clean(x.model)), device: deviceOf({ platform, model: clean(x.model), ua: clean(x.ua), screen }),
       t0: Number.isFinite(t0) ? t0 : null, v0, version, currency: clean(x.currency).toUpperCase() || CURRENCY[country] || country || 'unknown',
     });
   }
   const prevOf = new Map(rawLost.map((x) => [`${x.id}|${ms(x.ts)}`, clean(x.prev)]));
-  const events = new Map();
+  const events = new Map(), keys = new Set(steps);
   // The rows come newest first: reversed, a player's events are in time order, ties in the order they happened.
   for (let i = rawEvents.length - 1; i >= 0; i--) {
     const x = rawEvents[i], id = String(x.id);
     if (!who.has(id)) continue;
     const e = String(x.event), v = x.value == null || x.value === '' ? null : +x.value;
     if (!events.has(id)) events.set(id, []);
-    events.get(id).push({ t: ms(x.ts), e, parts: e.split(':'), v: Number.isFinite(v) ? v : null, ver: clean(x.version), reason: clean(x.reason), cur: clean(x.currency).toUpperCase() });
+    const row = { t: ms(x.ts), e, parts: e.split(':'), v: Number.isFinite(v) ? v : null, ver: clean(x.version), reason: clean(x.reason), cur: clean(x.currency).toUpperCase() };
+    events.get(id).push(row);
+    const k = stepKey(row); if (k) keys.add(k);
   }
   for (const [id, list] of events) {
     list.sort((a, b) => a.t - b.t);
@@ -134,7 +165,9 @@ export function prepare({ players: rawPlayers, events: rawEvents, lost: rawLost 
       } else if (x.e === 'Load:Stopped' || x.parts[0] === 'Session') reset = x.t;
     }
   }
-  return { who, events, excluded, unlisted };
+  // Every funnel step: the configured ones and each one any player reached in the scan, so a step nobody reaches
+  // this period is there with 0 instead of missing.
+  return { who, events, excluded, unlisted, steps: [...keys].sort(byStep) };
 }
 
 const tally = () => ({ events: 0, ids: new Set() });
@@ -145,7 +178,8 @@ const stat = (xs) => (xs.length ? { n: xs.length, avg: secs(xs.reduce((a, b) => 
 const loadStat = (xs, ids) => ({ n: xs.length, players: ids.size, p50: secs(quantile(xs, 0.5)), p75: secs(quantile(xs, 0.75)), p90: secs(quantile(xs, 0.9)) });
 const pairOf = (c) => ({ n: c.events, players: c.ids.size });
 const level = (x) => parseInt(x.parts[2], 10);
-const stepKey = (x) => (x.parts[0] === 'FTUE' && /^\d/.test(x.parts[1] || '') ? x.parts[1] : null);
+function stepKey(x) { return x.parts[0] === 'FTUE' && /^\d/.test(x.parts[1] || '') ? x.parts[1] : null; }
+function byStep(a, b) { return a.localeCompare(b, 'en', { numeric: true }); }
 const top = (m, by, n = LIST) => [...m.values()].sort(by).slice(0, n);
 /** The classes a platform's view has. */
 export const classesOf = (platform, live) => (platform === 'ios' ? ['iphone', 'ipad'] : platform === 'android' ? ['android'] : [...(live.has('ios') ? ['iphone', 'ipad'] : []), ...(live.has('android') ? ['android'] : [])]);
@@ -165,7 +199,7 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
   const tiers = new Map(), flag = new Map();
   const funnel = Object.fromEntries(['all', ...classes].map((c) => [c, { n: 0, steps: new Map() }])), fversions = new Map();
   const store = { attempts: 0, sheets: 0, bought: 0, cancels: 0, pending: 0, opens: 0, opens_short: 0, opens_browse: 0 };
-  const errors = tally(), errorCodes = new Map(), notReady = tally(), notReadyCodes = new Map(), currency = new Map();
+  const errors = tally(), errorCodes = new Map(), notReady = tally(), notReadyCodes = new Map(), currency = new Map(), launchesBy = new Map();
   const short = tally(), left = tally(); let thenTapped = 0, thenBought = 0;
   // With `detail`, the snapshot's own figures beside the above (sectionsOf builds the sections from them).
   const loadIds = { first: new Set(), repeat: new Set() }, noStart = tally(), deathsBy = new Map();
@@ -185,6 +219,7 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
       const [a, b, c] = x.parts;
       if (x.e === 'Load:Ready') {
         launches++; launchers.add(p.id); lastLaunch = x;
+        if (detail && x.ver) launchesBy.set(x.ver, (launchesBy.get(x.ver) || 0) + 1);
         if (x.v == null) continue;
         if (x.v < 0 || x.v > LOAD_MAX) { outliers++; continue; }
         const kind = x.first ? 'first' : 'repeat';
@@ -233,8 +268,8 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
         } else if (step === 'NotReady') {
           add(notReady, p.id);
           const code = x.parts[3] || 'unknown';
-          notReadyCodes.set(code, (notReadyCodes.get(code) || 0) + 1);
-          add(bump(nrRows, `${c || '?'}|${code}`, () => ({ sku: c || '?', why: code, ...tally() })), p.id);
+          add(bump(notReadyCodes, code, () => ({ code, ...tally() })), p.id);
+          add(bump(nrRows, `${p.platform}|${c || '?'}|${code}`, () => ({ sku: c || '?', why: code, platform: p.platform, ...tally() })), p.id);
         }
       }
       else if (cfg.shortage_event && x.e === cfg.shortage_event) { add(short, p.id); if (x.v != null) shortBy.push(x.v); if (firstShort == null) firstShort = x.t; }
@@ -282,7 +317,8 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
     }
   }
 
-  const steps = (g) => ({ n: g.n, steps: [...g.steps.values()].sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true })) });
+  // Every step the scan knows, 0 where this group reached none of it: a step that loses everyone stays in the list.
+  const steps = (g) => ({ n: g.n, steps: [...new Set([...(S.steps || []), ...g.steps.keys()])].sort(byStep).map((k) => g.steps.get(k) || { key: k, players: 0, ever: 0 }) });
   const out = {
     players: seen.size,
     load: {
@@ -308,7 +344,7 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
     store: {
       ...store,
       errors: { ...done(errors), reasons: top(errorCodes, (a, b) => b.events - a.events).map((r) => ({ code: r.code, ...done(r) })) },
-      not_ready: { events: notReady.events, players: notReady.ids.size, reasons: [...notReadyCodes].map(([code, events]) => ({ code, events })).sort((a, b) => b.events - a.events).slice(0, LIST) },
+      not_ready: { events: notReady.events, players: notReady.ids.size, reasons: top(notReadyCodes, (a, b) => b.events - a.events).map((r) => ({ code: r.code, events: r.events })) },
       currency: top(new Map([...currency].filter(([, r]) => r.taps || r.bought)), (a, b) => b.taps - a.taps || b.bought - a.bought),
       shortage: cfg.shortage_event ? { event: cfg.shortage_event, ...done(short), then_tapped: thenTapped, then_bought: thenBought, left_unbought: done(left) } : null,
     },
@@ -319,6 +355,10 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
   // This view's share of the snapshot's sections, in the contract's own names (sectionsOf puts the views together).
   function parts() {
     const view = platform, vs = [...byVersion.keys()].sort((a, b) => vcmp(b, a)).slice(0, VERSIONS), kinds = ['first', 'repeat'];
+    const launchVs = [...new Set([...vs, ...[...launchesBy.keys()].sort((a, b) => vcmp(b, a)).slice(0, VERSIONS)])];
+    // Every failure code with its own distinct players (one player failing on two products is one player), not a
+    // top-ten list of rows: the store alert asks whether a code is new, which a display list can't answer.
+    const codes = (kind, m) => [...m.values()].map((r) => ({ kind, code: r.code, n: r.events, players: r.ids.size }));
     const group = (form, ver, g) => ({ platform: view, form, version: ver, players: g.n, steps: steps(g).steps.map((s) => ({ key: s.key, in_first: s.players, ever: s.ever })) });
     return {
       loads: [
@@ -328,6 +368,8 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
       slowest: [...byDevice.values()].filter((d) => d.all.length >= DEVICE_MIN)
         .map((d) => ({ device: d.device, form: d.class, platform: d.platform, n: d.all.length, players: d.ids.size, p50: secs(quantile(d.all, 0.5)), p90: secs(quantile(d.all, 0.9)) }))
         .sort((a, b) => b.p90 - a.p90 || b.n - a.n).slice(0, LIST),
+      // Every launch (Load:Ready), the ones the percentiles leave out (no time, or an outlier) too: the rates' denominator.
+      launches: { n: launches, players: launchers.size, by_version: Object.fromEntries(launchVs.map((v) => [v, launchesBy.get(v) || 0])) },
       outliers, stopped: pairOf(stopped), no_start: pairOf(noStart),
       // By version: each of the newest versions launched, 0 where nothing happened, so a version compares with a count.
       startup_deaths: { ...pairOf(startup), by_version: Object.fromEntries(vs.map((v) => [v, deathsBy.get(v) || 0])) },
@@ -349,7 +391,8 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
       funnel: { open: store.opens, tap: store.attempts, sheet: store.sheets, bought: store.bought, cancel: store.cancels, pending: store.pending, error: errors.events, not_ready: notReady.events },
       errors: [...errRows.values()].map((r) => ({ sku: r.sku, reason: r.reason, platform: r.platform, version: r.version, n: r.events, players: r.ids.size, sheet_secs_p50: secs(quantile(r.secs, 0.5)) }))
         .sort((a, b) => b.n - a.n || a.sku.localeCompare(b.sku)).slice(0, LIST),
-      not_ready: top(nrRows, (a, b) => b.events - a.events || a.sku.localeCompare(b.sku)).map((r) => ({ sku: r.sku, why: r.why, n: r.events, players: r.ids.size })),
+      not_ready: top(nrRows, (a, b) => b.events - a.events || a.sku.localeCompare(b.sku)).map((r) => ({ sku: r.sku, why: r.why, platform: r.platform, n: r.events, players: r.ids.size })),
+      reasons: [...codes('error', errorCodes), ...codes('not_ready', notReadyCodes)].sort((a, b) => b.n - a.n || a.code.localeCompare(b.code)).slice(0, 100).map((r) => ({ platform: view, ...r })),
       shortage: cfg.shortage_event ? {
         event: cfg.shortage_event, n: short.events, players: short.ids.size, short_p50: quantile(shortBy, 0.5),
         opens_short: store.opens_short, opens_browse: store.opens_browse, from: Object.fromEntries(Object.entries(shortFrom).sort((a, b) => b[1] - a[1]).slice(0, LIST)),
@@ -364,21 +407,27 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
  * both platforms come from `all`; rows that carry a platform (loads, groups, slowest devices, levels, flagships,
  * store errors) come from each view, so each platform keeps its own top rows.
  */
-export function sectionsOf(blocks, { platforms, head, cfg }) {
+export function sectionsOf(blocks, { platforms, head, cfg, lostSplit = true }) {
   const A = blocks.all.parts, views = ['all', ...platforms], plats = platforms.filter((p) => blocks[p]);
   const each = (k) => plats.flatMap((p) => blocks[p].parts[k]);
   return {
     load: {
       ...head, loads: views.flatMap((p) => blocks[p].parts.loads),
+      launches: Object.fromEntries(views.filter((p) => blocks[p]).map((p) => [p, blocks[p].parts.launches])),
       slowest: each('slowest').sort((a, b) => b.p90 - a.p90 || b.n - a.n),
       outliers: A.outliers, stopped: A.stopped, no_start: A.no_start, startup_deaths: A.startup_deaths,
     },
     graphics: {
-      ...head, context_lost: A.context_lost, midplay_deaths: A.midplay_deaths, lite: A.lite,
+      // lost_split false: the lookup that tells a background loss from one in play failed or was cut short, so the
+      // play figure may hold background losses (server/alerts.js holds the loss rule then).
+      ...head, lost_split: lostSplit, context_lost: A.context_lost, midplay_deaths: A.midplay_deaths, lite: A.lite,
       levels: each('levels').sort((a, b) => b.players - a.players), flagships_low: each('flagships_low'),
     },
     funnel: { ...head, first_secs: cfg.first_minutes * 60, first_event: cfg.first_event, groups: views.flatMap((p) => blocks[p].parts.groups), stuck: A.stuck },
-    store: { ...head, funnel: A.funnel, errors: each('errors').sort((a, b) => b.n - a.n), not_ready: A.not_ready, shortage: A.shortage },
+    store: {
+      ...head, funnel: A.funnel, errors: each('errors').sort((a, b) => b.n - a.n), not_ready: each('not_ready').sort((a, b) => b.n - a.n),
+      reasons: views.filter((p) => blocks[p]).flatMap((p) => blocks[p].parts.reasons), shortage: A.shortage,
+    },
   };
 }
 
@@ -407,7 +456,7 @@ export function scalars(b, { classes, step }) {
 
 /** Everything from the rows: the fact and the snapshot rows. Pure, so the tests can feed it rows by hand. */
 export function build(raw, { rules, platforms, today, now, zone, cfg, truncated = false, notes = [], onSale = null }) {
-  const live = new Set(platforms), S = prepare(raw, { rules, live }), views = ['all', ...platforms];
+  const live = new Set(platforms), S = prepare(raw, { rules, live, steps: cfg.funnel_steps || [] }), views = ['all', ...platforms];
   const asOf = new Date(now).toISOString(), end = now + 1;
   const m = (o) => measure(S, { now, cfg, live, to: end, ...o });
 
@@ -435,7 +484,7 @@ export function build(raw, { rules, platforms, today, now, zone, cfg, truncated 
   const from = addDays(today, -(W - 1)), wStart = dayStart(from, zone);
   const blocks = Object.fromEntries(views.map((p) => [p, m({ from: wStart, platform: p, detail: true })]));
   const head = { as_of: asOf, zone, from, to: today, window_days: W, players: blocks.all.players, excluded: S.excluded, truncated };
-  const values = sectionsOf(blocks, { platforms, head, cfg });
+  const values = sectionsOf(blocks, { platforms, head, cfg, lostSplit: raw.lost_ok !== false });
   const snapshots = SECTIONS.map((section) => ({ section, window_days: W, day: today, value: values[section] }));
   const fact = {
     v: VERSION, as_of: asOf, zone, today, window_days: W, first_secs: cfg.first_minutes * 60, first_event: cfg.first_event,
@@ -453,7 +502,7 @@ export async function diagnostics({ game, hogql, P, at, today, now, zone, platfo
   const cfg = settings(game);
   const scanDays = 2 * Math.max(cfg.window_days, ...Object.values(RANGES));
   const scan = `timestamp >= ${at(dayStart(addDays(today, -(scanDays - 1)), zone))}`;
-  const raw = await pull({ hogql, P, scan, cfg });
+  const raw = await pull({ hogql, P, scan, cfg, at });
   const { fact, snapshots, unlisted } = build(raw, { rules, platforms, today, now, zone, cfg, truncated: raw.truncated, notes: raw.notes, onSale });
   return { fact: { key: 'posthog.diagnostics', value: fact }, snapshots, unlisted };
 }

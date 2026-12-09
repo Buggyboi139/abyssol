@@ -131,7 +131,13 @@ test('the digest is Markdown from the body alone: regressions, then each section
   expect(md).toContain('**Errors:** 2.00% of price taps (4 in 200), no change against the window before');
   expect(md).toContain('_The games send no reason with a store error yet, so every error reads as unknown._');
   expect(md.endsWith('\n')).toBe(true);
-  expect(digestMd(view(null), { title: 'Pearl Tide' })).toContain('## Regressions\n\n_No regressions._');
+  // "No regressions" only when they were checked: none without a snapshot, none when it couldn't be read.
+  expect(digestMd(view(null), { title: 'Pearl Tide' })).toContain('## Regressions\n\n_Regressions not checked yet: no diagnostics snapshot._');
+  const failed = view({ unavailable: true });
+  expect(failed.alerts_status).toBe('unavailable');
+  expect(failed.extras.diagnostics.load.empty.badge).toBe('Could not read the snapshot');
+  expect(digestMd(failed, { title: 'Pearl Tide' })).toContain('## Regressions\n\n_Regressions not checked: the diagnostics snapshot could not be read._');
+  expect(digestMd(view(snapOf(full(TO), full(PREV_TO))), { title: 'Pearl Tide' })).toContain('## Regressions\n\n_No regressions._');
   expect(diagnosticsMd(view(null).extras.diagnostics)).toContain('### Load time\n\n_No snapshot yet_');
   expect(windowWords(view(snapOf(full(TO))).extras.diagnostics)).toBe('Last 14 days, Nov 25 to Dec 8, nothing earlier to compare yet');
   expect(alertsMd([])).toBe('_No regressions._');
@@ -185,4 +191,58 @@ test('with the snapshots in the database the page reads them and the regressions
   expect(v.alerts.map((a) => a.id)).toEqual(['ios|load_first_p90']);
   const o = await (await call('/api/overview?range=7d', { headers: { cookie } })).json();
   expect(o.games.map((g) => g.alerts.length)).toEqual([1, 0, 0, 0]);
+});
+
+test('a platform still in review shows nothing borrowed from the live one, and a not-ready reason stays on its own platform', () => {
+  const L = load(TO), iosOnly = {
+    load: { ...L, loads: L.loads.filter((r) => r.platform !== 'android'), slowest: L.slowest.filter((r) => r.platform !== 'android'), launches: { all: L.launches.all, ios: L.launches.ios } },
+    graphics: { ...graphics(TO), levels: graphics(TO).levels.filter((r) => r.platform !== 'android') },
+    funnel: funnel(TO, groups().filter((g) => g.platform !== 'android')),
+    store: store(TO, { errors: [{ sku: 'pearls.pouch', reason: null, platform: 'ios', version: '1.3.13', n: 1, players: 1, sheet_secs_p50: 4 }], not_ready: [{ sku: 'pearls.pouch', why: 'loading', platform: 'ios', n: 1, players: 1 }] }),
+  };
+  const game = gameRow('live', 'live', 'in_review');
+  expect(view(snapOf(iosOnly), { platform: 'android', game }).extras.diagnostics).toBeNull();
+  expect(view(snapOf(iosOnly), { platform: 'ios', game }).extras.diagnostics.store.attempts).toBe(200);
+  // An Android-only Store:NotReady reason never shows in the iOS failure list.
+  const mixed = store(TO, { not_ready: [{ sku: 'coins', why: 'billing_unavailable', platform: 'android', n: 4, players: 2 }, { sku: 'pearls.pouch', why: 'loading', platform: 'ios', n: 1, players: 1 }] });
+  const ios = view(snapOf({ store: mixed }), { platform: 'ios' }).extras.diagnostics.store;
+  expect(ios.not_ready.map((r) => r.why)).toEqual(['loading']);
+  expect(ios.reasons.map((r) => r.code)).not.toContain('billing_unavailable');
+  expect(view(snapOf({ store: mixed }), { platform: 'all' }).extras.diagnostics.store.reasons.map((r) => r.code)).toContain('billing_unavailable');
+});
+
+test('every launch is the rates\' denominator, and a window with failures and no timed launch still shows its failures', () => {
+  // 1,020 timed launches and 30 more with no time (an outlier, or none sent): the rate is over 1,050.
+  const d = view(snapOf({ load: load(TO, { extra: 30, deaths: { n: 21, players: 21 } }) })).extras.diagnostics.load;
+  expect(d.startup_deaths).toMatchObject({ launches: 1050, rate: 21 / 1050 });
+  // Load:NoRenderer and a death while loading, and no Load:Ready at all.
+  const none = { ...load(TO), loads: [], slowest: [], launches: { all: { n: 0, players: 0, by_version: {} } }, stopped: { n: 0, players: 0 }, no_start: { n: 2, players: 2 }, startup_deaths: { n: 1, players: 1, by_version: {} } };
+  const v = view(snapOf({ load: none })).extras.diagnostics.load;
+  expect(v.empty).toBeUndefined();
+  expect(v).toMatchObject({ first: null, repeat: null, no_start: { n: 2, players: 2 }, startup_deaths: { n: 1, rate: null } });
+  expect(diagnosticsMd(view(snapOf({ load: none })).extras.diagnostics)).toContain('| Did not start | 2 | 2 |');
+});
+
+test('a step that lost every player stays on the chart at 0 beside the window before', () => {
+  const prev = funnel(PREV_TO, [group('all', '*', '*', 100, [1, 0.8])]), cur = funnel(TO, [group('all', '*', '*', 100, [1])]);
+  const f = view(snapOf({ funnel: cur }, { funnel: prev })).extras.diagnostics.funnel;
+  expect(f.keys).toEqual(['01_Loaded', '02_Swam']);
+  expect(f.classes[0].steps[1]).toMatchObject({ key: '02_Swam', players: 0, share: 0, delta: { value: -80 } });
+});
+
+test('a snapshot date that isn\'t a date falls back to the reporting day, and nothing throws drawing it', () => {
+  const bad = snapOf({ load: { ...load(TO), from: 'nope', to: 'bad-date', as_of: 'never' } });
+  const d = view(bad).extras.diagnostics;
+  expect(d).toMatchObject({ to: TO, from: null, as_of: null });
+  expect(() => windowWords(d)).not.toThrow();
+  expect(() => digestMd(view(bad), { title: 'Pearl Tide' })).not.toThrow();
+});
+
+test('the page judges with what the push keeps firing, so a rule between its thresholds reads the same on both', () => {
+  // First-launch p90 16 s against 14 s: under the 1.25× that fires it, over the 1.1× that clears it.
+  const snap = snapOf({ load: load(TO, { first: { n: 120, p90: 16 } }) }, { load: load(PREV_TO) });
+  expect(view(snap).alerts).toEqual([]);
+  const firing = { 'ios|load_first_p90': { id: 'ios|load_first_p90', severity: 'warn' }, 'android|load_first_p90': { id: 'android|load_first_p90', severity: 'warn' } };
+  const r = { ...raw(), facts: { 'alerts.state': { value: { v: 2, rev: 3, firing } } } };
+  expect(buildGame(r, { range: '30d', now: NOW, diagnostics: snap }).alerts.map((a) => a.id).sort()).toEqual(['android|load_first_p90', 'ios|load_first_p90']);
 });

@@ -702,12 +702,17 @@ function paintChrome() {
   if (openInfo && !openInfo.btn.isConnected) closeInfo();
 }
 
-/** The title and the range and read-at lines that head what the Copy buttons put on the clipboard. */
+/**
+ * The title and the range and read-at lines that head what the Copy buttons put on the clipboard. All of it from the
+ * body being copied, never the route: while the next page loads (or after it failed) the route is already the new
+ * one and the body still the old.
+ */
 function copyHead(body) {
-  const game = state.nav.find((g) => g.slug === state.view);
-  const range = { '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days' }[state.range];
-  const title = state.view === 'overview' ? 'Abyssol overview' : game?.name || body.game?.name || state.view;
-  const lines = [`**Range:** ${range}${state.view !== 'overview' ? ` · **Platform:** ${PLATFORMS.find(([id]) => id === state.platform)[1]}` : ''}`,
+  const overview = Array.isArray(body.games);
+  const range = { '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days' }[body.range] || body.range || '';
+  const title = overview ? 'Abyssol overview' : body.game?.name || body.game?.slug || 'Game';
+  const plat = PLATFORMS.find(([id]) => id === body.platform)?.[1];
+  const lines = [`**Range:** ${range}${!overview && plat ? ` · **Platform:** ${plat}` : ''}`,
     body.generated_at && `**Read at:** ${moment(body.generated_at)}${body.clock?.name ? ` · **Days are:** ${body.clock.name}` : ''}`];
   return { title, lines };
 }

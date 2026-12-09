@@ -7,7 +7,7 @@ import bench from '../config/benchmarks.json';
 import { dayIn, zoneName } from './zone.js';
 import { cohortChart, keptIn, keptAll } from './cohorts.js';
 import { change } from './change.js';
-import { buildDiagnostics, hasSection } from './diagnostics.js';
+import { buildDiagnostics, hasSection, hasPlatform } from './diagnostics.js';
 import { evaluate } from './alerts.js';
 
 export const ZONE = config.timezone || 'UTC';
@@ -468,9 +468,17 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   // The diagnostics snapshots (server/diagnostics.js): percentiles and each player once, where the daily rows can only
   // give a mean and player-days. Where a snapshot has a section, its panel replaces the rough tile below.
   const live = ['ios', 'android'].filter((p) => game.platforms[p].status === 'live');
-  // A view that isn't live has no panels for them, unless a forced sync wrote a snapshot anyway.
-  extras.diagnostics = state === 'live' || hasSection(diagnostics) ? buildDiagnostics(diagnostics, { platform, live: live.length ? live : ['ios', 'android'], why }) : null;
-  const alerts = live.length && hasSection(diagnostics) ? evaluate(diagnostics, { live }) : [];
+  // A view that isn't live has no panels for them, unless a forced sync wrote a snapshot of its own anyway: a platform
+  // in review never shows the live platform's figures under its name.
+  // `diagnostics` is dashboard_diagnostics's answer, null where there is none to read, or {unavailable} when the read failed.
+  const unreadable = !!diagnostics?.unavailable, snap = unreadable ? null : diagnostics;
+  extras.diagnostics = state === 'live' || (hasSection(snap) && (platform === 'all' || hasPlatform(snap, platform))) ? buildDiagnostics(snap, { platform, live: live.length ? live : ['ios', 'android'], why, unavailable: unreadable }) : null;
+  // The page judges with what the push keeps firing (alerts.state), so a rule between its clear and fire thresholds
+  // reads the same on the page as on the phone.
+  const firing = raw.facts?.['alerts.state']?.value?.firing;
+  const alerts = live.length && hasSection(snap) ? evaluate(snap, { live, state: firing && typeof firing === 'object' ? firing : {} }) : [];
+  // Whether the regressions were checked at all, so "none" is never said when they couldn't be.
+  const alertsStatus = !live.length ? 'not_live' : unreadable ? 'unavailable' : hasSection(snap) ? 'ok' : 'no_snapshot';
   const diagLoad = !!extras.diagnostics && !extras.diagnostics.load.empty, diagGfx = !!extras.diagnostics && !extras.diagnostics.gfx.empty;
   const loads = T('posthog.loads');
   if (loads?.sum > 0 && !diagLoad) more.push({ label: 'Average load time', value: (T('posthog.load_secs')?.sum || 0) / loads.sum, format: 'secs', source: 'PostHog' });
@@ -814,7 +822,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   return {
     game, range, platform, from, to, days: n, state, state_label: STATE_WORD[state] || 'Pre-launch',
     clock: { zone, name: zoneName(zone, now) }, today,
-    has_data: Object.keys(totals).length > 0, kpis, charts, extras, alerts, sync,
+    has_data: Object.keys(totals).length > 0, kpis, charts, extras, alerts, alerts_status: alertsStatus, sync,
     nav: (raw.nav || []).map(gameInfo), generated_at: new Date(now).toISOString(),
   };
 }
@@ -854,7 +862,7 @@ export function buildOverview(raw, { range = '30d', now = Date.now(), diagnostic
     revenue_by_game: withRevenue.length
       ? { dates: days, series: withRevenue.map((v) => ({ slug: v.game.slug, label: v.game.name, values: align(v.charts.revenue.dates, v.charts.revenue.revenue) })), quiet: withRevenue.some((v) => v.kpis[0].value > 0) ? null : 'No sales in this range' }
       : { empty: { kind: 'none', badge: 'No live data yet', text: '' } },
-    games: views.map((v) => ({ game: v.game, state: v.state, state_label: v.state_label, has_data: v.has_data, kpis: v.kpis.map((k) => ({ ...k, spark: k.id === 'revenue' ? k.spark : null })), alerts: v.alerts, sync: v.sync })),
+    games: views.map((v) => ({ game: v.game, state: v.state, state_label: v.state_label, has_data: v.has_data, kpis: v.kpis.map((k) => ({ ...k, spark: k.id === 'revenue' ? k.spark : null })), alerts: v.alerts, alerts_status: v.alerts_status, sync: v.sync })),
     nav: views.map((v) => v.game), sources: SOURCES, generated_at: new Date(now).toISOString(),
   };
 }

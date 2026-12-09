@@ -66,7 +66,9 @@ export async function run(ctx) {
   const live = new Set(platforms);
   const put = (raw, date, k, v) => { const p = platformOf(raw); if (!live.has(p)) return; rows.add(p, date, k, +v || 0); rows.add('all', date, k, +v || 0); };
   const zero = (keys, ds = dates) => { for (const d of ds) for (const p of [...platforms, 'all']) for (const k of keys) rows.add(p, d, k, 0); };
-  const failed = []; let okCount = 0;
+  // okCount counts steps that read PostHog and worked; a step that had nothing to do (the throttled diagnostics) is
+  // neither, so a PostHog that refuses every query can't pass as ok on a skip alone.
+  const failed = [], skipped = []; let okCount = 0;
   // Who is a player (sync/lib/players.mjs): the owner's devices (<PREFIX>_POSTHOG_EXCLUDE), the reviewers' cities, and
   // when each version went on sale. iOS's newest version comes from the listing when config/games.json doesn't have it
   // yet, so a release counts within the hour without a commit; config wins. Android's stays in config.
@@ -78,7 +80,8 @@ export async function run(ctx) {
     catch { /* config alone */ }
   }
   const rules = { listed, onSale, cities }, unlisted = new Set();
-  const step = async (name, fn) => { try { await fn(); okCount++; } catch (e) { failed.push(`${name}: ${e.message}`); } };
+  const SKIP = Symbol('skip');
+  const step = async (name, fn) => { try { if ((await fn()) === SKIP) skipped.push(name); else okCount++; } catch (e) { failed.push(`${name}: ${e.message}`); } };
 
   // Daily active users and sessions. A session is PostHog's $session_id, or,
   // where the SDK sends none, a launch (Load:Ready, which both games send once
@@ -270,11 +273,13 @@ export async function run(ctx) {
   });
 
   // The diagnostics readout, once an hour at most: its fact's as_of is the clock. Its snapshot rows go to their own
-  // table, which sync/run.mjs writes apart from the rest, so a database without that table loses only them.
+  // table, which sync/run.mjs writes apart from the rest, so a database without that table loses only them. A
+  // readout whose rows the database refused for a passing reason (history: 'unsaved', set by sync/run.mjs) holds
+  // nothing off: the next run reads and writes it again.
   let diag = [];
   await step('diagnostics', async () => {
     const last = ctx.fact ? await ctx.fact('posthog.diagnostics').catch(() => null) : null;
-    if (last?.as_of && last.today === today && now - Date.parse(last.as_of) < EVERY) return;
+    if (last?.as_of && last.history !== 'unsaved' && last.today === today && now - Date.parse(last.as_of) < EVERY) return SKIP;
     const out = await diagnostics({ game, hogql, P, at, today, now, zone, platforms, rules, onSale });
     facts.push(out.fact); diag = out.snapshots;
     for (const v of out.unlisted) unlisted.add(v);

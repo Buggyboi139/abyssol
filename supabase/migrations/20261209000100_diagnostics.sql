@@ -60,8 +60,16 @@ returns jsonb language sql stable security invoker set search_path = public as $
     'prev', coalesce((select jsonb_object_agg(section, jsonb_build_object('day', day, 'value', value)) from prev), '{}'::jsonb))
 $$;
 
+-- Both functions are security invoker, so the service role needs the table itself, not just the functions:
+-- a project whose new tables get no automatic grants would otherwise answer 42501 to the read and the write.
+-- select and insert/update for the read and the upsert, delete for the 400-day cleanup, and select on games for
+-- the upsert's game check.
 do $$
 begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant select, insert, update, delete on table public.game_diagnostics to service_role;
+    grant select on table public.games to service_role;
+  end if;
   if exists (select 1 from pg_roles where rolname = 'anon') then
     revoke all on public.game_diagnostics from anon, authenticated;
     revoke all on function public.dashboard_upsert_diagnostics(jsonb) from public, anon, authenticated;

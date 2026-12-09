@@ -8,7 +8,7 @@ import nodeCrypto from 'node:crypto';
 import { makeDb, dbFetch, rpc, LOCAL_KEY } from '../scripts/localdb.mjs';
 import { sync } from '../sync/run.mjs';
 import { loadGames, gameRows } from '../sync/lib/config.mjs';
-import { mockFetch, mockEnv, mockGames, diagCast, DIAG_COLS } from '../sync/mock/fetch.mjs';
+import { mockFetch, mockEnv, mockGames, diagCast, DIAG_COLS, diagPage, refuseOffset } from '../sync/mock/fetch.mjs';
 import { SECTIONS } from '../sync/sources/posthog_diag.mjs';
 import { dayIn, dayStart } from '../server/zone.js';
 import { addDays } from '../server/metrics.js';
@@ -35,11 +35,18 @@ function posthogAt(now, slow = 1) {
     const q = u.includes('posthog.com') ? JSON.parse(opts.body).query.query : '';
     const tag = /^\/\* diag:(\w+) \*\//.exec(q)?.[1];
     if (!tag) return base(url, opts);
-    const cast = diagCast(today, now), offset = +(/ offset (\d+)/.exec(q)?.[1] || 0);
-    const many = (rows, f = (x) => x) => Array.from({ length: COPIES }, (_, k) => rows.map((r) => f([`${r[0]}#${k}`, ...r.slice(1)]))).flat();
+    const refused = refuseOffset(q);
+    if (refused) return refused;
+    const cast = diagCast(today, now), E = (k) => DIAG_COLS.events.indexOf(k);
+    const many = (rows, f = (x) => x) => Array.from({ length: COPIES }, (_, k) => rows.map((r) => f([`${r[0]}#${k}`, ...r.slice(1)], k))).flat();
     if (tag === 'players') return answer(DIAG_COLS.players, many(cast.players));
     if (tag === 'lost') return answer(DIAG_COLS.lost, many(cast.lost));
-    return answer(DIAG_COLS.events, offset ? [] : many(cast.events, (x) => { if (x[2] === 'Load:Ready' && x[3] != null) x[3] *= slow; return x; }));
+    // Each copy its own uuids, so the keyset pages tell them apart.
+    return answer(DIAG_COLS.events, diagPage(many(cast.events, (x, k) => {
+      if (x[E('event')] === 'Load:Ready' && x[E('value')] != null) x[E('value')] *= slow;
+      x[E('uid')] = x[E('uid')].replace('-8000-', `-8${String(k).padStart(3, '0')}-`);
+      return x;
+    }), q));
   };
 }
 
@@ -51,7 +58,7 @@ beforeAll(async () => {
   games = mockGames(loadGames());
   await rpc(pg, 'dashboard_sync_games', { p_games: gameRows(loadGames(), ZONE) });
   const keys = await makeVapidKeys();
-  env = { ...mockEnv(games), SUPABASE_URL: DB, SUPABASE_SERVICE_ROLE_KEY: LOCAL_KEY, VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'https://dash.test' };
+  env = { ...mockEnv(games), SUPABASE_URL: DB, SUPABASE_SERVICE_ROLE_KEY: LOCAL_KEY, VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'https://dash.test', PUSH_HOSTS: 'push.test' };
   // A phone that asked for regressions only.
   const e = nodeCrypto.createECDH('prime256v1'); e.generateKeys();
   await rpc(pg, 'dashboard_push_subscribe', { p_endpoint: 'https://push.test/phone', p_p256dh: b64u(e.getPublicKey()), p_auth: b64u(nodeCrypto.randomBytes(16)), p_kinds: ['alerts'] });
@@ -65,7 +72,7 @@ beforeAll(async () => {
 });
 
 // Every key a section's value has, as paths; the keys of a map (by version, by level, by area) are data, not contract.
-const MAPS = new Set(['load.startup_deaths.by_version', 'graphics.context_lost.by_version', 'graphics.lite', 'graphics.levels[].levels', 'funnel.stuck.areas', 'store.shortage.from']);
+const MAPS = new Set(['load.launches', 'load.launches.*.by_version', 'load.startup_deaths.by_version', 'graphics.context_lost.by_version', 'graphics.lite', 'graphics.levels[].levels', 'funnel.stuck.areas', 'store.shortage.from']);
 function keysOf(v, path, out = new Set()) {
   if (Array.isArray(v)) for (const x of v) keysOf(x, `${path}[]`, out);
   else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { const p = MAPS.has(path) ? `${path}.*` : `${path}.${k}`; out.add(p); keysOf(x, p, out); }
@@ -105,11 +112,12 @@ test('database to API: every panel is drawn from the sync\'s rows, with the wind
   // First launches 8 to 40 s, twice as slow today: p90 80 s against 40 s.
   expect(d.load.first).toMatchObject({ n: 10 * COPIES, players: 10 * COPIES, p50: 32, p90: 80, delta: { value: 100, dir: 1, good: false } });
   expect(d.load.repeat).toMatchObject({ n: 12 * COPIES, p90: 50 });
-  expect(d.load.startup_deaths).toMatchObject({ n: COPIES, rate: COPIES / (22 * COPIES) });
+  // Every launch is the denominator, the 900 s outlier the percentiles leave out too: 23 a copy.
+  expect(d.load.startup_deaths).toMatchObject({ n: COPIES, launches: 23 * COPIES, rate: COPIES / (23 * COPIES) });
   // Each platform's own devices with 10 launches or more, slowest p90 first.
   expect(d.load.slowest.map((r) => [r.device, r.form, r.p90])).toEqual([['SM-A125U', 'android', 180], ['393x852_3', 'iphone', 80], ['810x1080_2', 'ipad', 60], ['430x932_3', 'iphone', 26], ['390x844_3', 'iphone', 12]]);
   expect(d.load.versions.map((x) => x.version)).toEqual(['1.3.13', '1.3.12']);
-  expect(d.gfx).toMatchObject({ front: COPIES, launches: 22 * COPIES, lost: { play: { n: COPIES }, background: { n: COPIES }, loading: { n: 0 } } });
+  expect(d.gfx).toMatchObject({ front: COPIES, launches: 23 * COPIES, lost: { play: { n: COPIES }, background: { n: COPIES }, loading: { n: 0 } } });
   expect(d.gfx.lite).toEqual([
     { level: '1', players: 2 * COPIES, by_model: 2 * COPIES, after_loss: 0, launches_after: 0, launches_lite: 0, sticky: null },
     { level: '2', players: COPIES, by_model: 0, after_loss: COPIES, launches_after: 2 * COPIES, launches_lite: 2 * COPIES, sticky: 1 },
@@ -131,8 +139,8 @@ test('database to API: every panel is drawn from the sync\'s rows, with the wind
   expect(android.funnel.classes.map((c) => [c.id, c.label])).toEqual([['android', 'All Android']]);
   expect(android.load.slowest.map((r) => r.device)).toEqual(['SM-A125U']);
   // Quit while loading is over both platforms, its launches too, on a platform's page as on the whole game's.
-  expect(android.load.startup_deaths).toMatchObject({ n: COPIES, launches: 22 * COPIES, rate: COPIES / (22 * COPIES) });
-  expect(android.load.launches).toBe(6 * COPIES);
+  expect(android.load.startup_deaths).toMatchObject({ n: COPIES, launches: 23 * COPIES, rate: COPIES / (23 * COPIES) });
+  expect(android.load.launches).toBe(7 * COPIES); // the 900 s outlier is a launch too
 });
 
 test('the regressions: first-launch load on both platforms, and nothing that lacks its sample', async () => {

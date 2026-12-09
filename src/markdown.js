@@ -67,9 +67,16 @@ export const changeMd = (d) => (!d ? '' : d.unit === 'new' ? 'New' : d.dir === 0
 const inline = (d) => { const t = changeMd(d); return t === 'No change' || t === 'New' ? t.toLowerCase() : t; };
 
 /** The regressions as a list: severity, platform, what got worse, and the sample it rests on. */
-export function alertsMd(alerts) {
-  if (!alerts?.length) return '_No regressions._';
-  return alerts.map((a) => `- **${SEV_WORD[a.severity] || a.severity}** · ${PLAT_WORD[a.platform] || a.platform} · ${cell(a.title)} — ${cell(a.body)}${a.held ? ' _(held: too little data this round to judge)_' : ''}`).join('\n');
+export function alertsMd(alerts, status = 'ok') {
+  // "No regressions" only when they were checked: a snapshot that couldn't be read, or isn't there yet, says so.
+  const unchecked = status === 'unavailable' ? '_Regressions not checked: the diagnostics snapshot could not be read._'
+    : status === 'no_snapshot' ? '_Regressions not checked yet: no diagnostics snapshot._' : null;
+  if (!alerts?.length) return unchecked || '_No regressions._';
+  if (unchecked) return `${unchecked}\n\n${alertsList(alerts)}`;
+  return alertsList(alerts);
+}
+function alertsList(alerts) {
+  return alerts.map((a) => `- **${SEV_WORD[a.severity] || a.severity}** · ${PLAT_WORD[a.platform] || a.platform} · ${cell(a.title)} — ${cell(a.body)}${a.held ? ' _(held: too little or incomplete data this round to judge)_' : ''}`).join('\n');
 }
 
 /** The panels' titles, shared by the page and the digest. */
@@ -165,8 +172,8 @@ export function digestMd(body, { title, lines = [] } = {}) {
   const head = lines.filter(Boolean).join('  \n');
   if (Array.isArray(body?.games)) {
     return `${blocks(`# ${title} — regressions digest`, head, body.games.map((g) => [`## ${g.game.name}`,
-      g.alerts?.length || g.state === 'live' ? alertsMd(g.alerts) : `_${g.state_label}: not live, nothing watched_`]))}\n`;
+      g.alerts?.length || g.state === 'live' ? alertsMd(g.alerts, g.alerts_status) : `_${g.state_label}: not live, nothing watched_`]))}\n`;
   }
   const d = body?.extras?.diagnostics;
-  return `${blocks(`# ${title} — diagnostics digest`, head, '## Regressions', alertsMd(body?.alerts), d && ['## Diagnostics', diagnosticsMd(d)])}\n`;
+  return `${blocks(`# ${title} — diagnostics digest`, head, '## Regressions', alertsMd(body?.alerts, body?.alerts_status), d && ['## Diagnostics', diagnosticsMd(d)])}\n`;
 }

@@ -7,12 +7,24 @@ export const vcmp = (a, b) => { const x = vparts(a), y = vparts(b); for (let i =
 export const platformOf = (raw) => { const s = String(raw || '').toLowerCase(); return /^(ios|iphone|ipad)/.test(s) ? 'ios' : /^android/.test(s) ? 'android' : 'other'; };
 // Android emulators and Google's pre-launch report devices.
 export const EMULATOR = /sdk_gphone|google_sdk|emulator|generic_x86|HPE device/i;
-/** A ClickHouse or ISO time as ms since the epoch (a time with no zone is UTC). NaN for none. */
-export const ms = (v) => (v == null || v === '' ? NaN : typeof v === 'number' ? v : Date.parse(String(v).replace(' ', 'T').replace(/(Z|[+-]\d\d:?\d\d)?$/, 'Z')));
+/**
+ * A ClickHouse or ISO time as ms since the epoch. A time that names its zone (Z, +00:00, -06:00, -0600) keeps it;
+ * only a time with no zone is read as UTC. NaN for none.
+ */
+export const ms = (v) => {
+  if (v == null || v === '') return NaN;
+  if (typeof v === 'number') return v;
+  const s = String(v).trim().replace(' ', 'T');
+  const m = /^(.*?)(Z|[+-]\d\d(?::?\d\d)?)$/i.exec(s);
+  // A date alone (2026-12-08) has no time to zone: it's already read as UTC.
+  if (!m || !/T\d/.test(m[1])) return Date.parse(/T\d/.test(s) ? `${s}Z` : s);
+  const zone = m[2].toUpperCase() === 'Z' ? 'Z' : m[2].length === 3 ? `${m[2]}:00` : m[2].includes(':') ? m[2] : `${m[2].slice(0, 3)}:${m[2].slice(3)}`;
+  return Date.parse(`${m[1]}${zone}`);
+};
 /** A property as PostHog's toString gives it, with its empty and null spellings as ''. */
 export const clean = (v) => (v == null || v === 'null' || v === 'None' ? '' : String(v));
 
-/** The platform a row is on: its own platform property, else an iPad's web view (it says Mac OS X), else its OS. */
+/** The platform a row is on: its own platform property (iPadOS is iOS), else an iPad's web view (it says Mac OS X), else its OS. */
 export function platformFrom(raw, os = '') {
   const p = platformOf(raw);
   if (p !== 'other') return p;
@@ -40,11 +52,13 @@ export function verdict(x, { listed = new Set(), onSale = {}, cities = {} } = {}
 export const screenOf = (event) => /^Device:Screen:(\d+x\d+(?:_[\d.]+)?)/.exec(String(event || ''))?.[1] || '';
 
 /**
- * iphone | ipad | android: the classes the diagnostics split by. An iPad's web view calls itself a Mac, so on iOS
- * the screen decides (a short side of 700 CSS px or more), and with no screen a Mac OS is an iPad.
+ * iphone | ipad | android: the classes the diagnostics split by. A row that says it is an iPad (its platform
+ * property, its OS or its model, `hints`) is one. Otherwise an iPad's web view calls itself a Mac, so on iOS the
+ * screen decides (a short side of 700 CSS px or more), and with no screen a Mac OS is an iPad.
  */
-export function classOf(platform, screen = '', os = '') {
+export function classOf(platform, screen = '', os = '', ...hints) {
   if (platform === 'android') return 'android';
+  if ([os, ...hints].some((h) => /ipad/i.test(String(h || '')))) return 'ipad';
   const m = /^(\d+)x(\d+)/.exec(String(screen || '')), short = m ? Math.min(+m[1], +m[2]) : 0;
   return short >= 700 || (!short && /mac os x/i.test(String(os || ''))) ? 'ipad' : 'iphone';
 }

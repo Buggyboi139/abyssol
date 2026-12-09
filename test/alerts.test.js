@@ -4,7 +4,7 @@
 import { test, expect } from 'bun:test';
 import nodeCrypto from 'node:crypto';
 import { evaluate, transitions, worst, RULES } from '../server/alerts.js';
-import { alertMessages, alertRounds, notifyChanges, deliver, KINDS, ALERT_STATE } from '../server/notify.js';
+import { alertMessages, alertRounds, notifyChanges, notifyAlerts, deliver, KINDS, ALERT_STATE } from '../server/notify.js';
 import { makeVapidKeys, b64u } from '../server/webpush.js';
 import { TO, PREV_TO, load, graphics, funnel, groups, group, store, full, snapOf } from './diag-fixture.mjs';
 
@@ -19,7 +19,8 @@ test('load p90 fires at 1.25 times the window before and 3 seconds slower, not j
   const fired = one(at(17.5), 'ios|load_first_p90');
   expect(fired).toMatchObject({ rule: 'load_first_p90', basis: 'window', severity: 'warn', platform: 'ios', focus: 'load', unit: 'secs', value: 17.5, base: 14, n: 72, base_n: 72 });
   expect(fired.title).toBe('iOS first-launch load p90 17.5 s, was 14.0 s');
-  expect(fired.body).toBe('72 first launches in the last 14 days, 72 in the 14 days before.');
+  // The baseline by its own dates (the prev snapshot's window), never assumed to be the days just before.
+  expect(fired.body).toBe('72 first launches in the last 14 days, 72 in the 14 days to Nov 24.');
   expect(one(at(20.9), 'ios|load_first_p90').severity).toBe('warn');
   expect(one(at(21), 'ios|load_first_p90').severity).toBe('critical');
   // Both live platforms are judged on their own rows.
@@ -150,10 +151,16 @@ test('one notification a game: up to three titles then how many more, its diagno
 function stubStore(answers = {}) {
   const calls = [], facts = new Map();
   return {
-    calls, facts,
+    calls, facts, answers,
     async rpc(fn, args) {
       calls.push([fn, args]);
       if (fn === 'dashboard_upsert_facts') { for (const f of args.p_facts) facts.set(`${f.game_slug}|${f.key}`, f.value); return args.p_facts.length; }
+      // As dashboard_alerts_claim: written only over the rev it was read at.
+      if (fn === 'dashboard_alerts_claim' && !answers.dashboard_alerts_claim) {
+        const k = `${args.p_slug}|alerts.state`, rev = Number.isInteger(facts.get(k)?.rev) ? facts.get(k).rev : 0;
+        if (rev !== args.p_rev) return false;
+        facts.set(k, args.p_value); return true;
+      }
       if (fn === 'dashboard_fact' && !answers.dashboard_fact) return facts.get(`${args.p_slug}|${args.p_key}`) ?? null;
       const a = answers[fn];
       if (typeof a === 'function') return a(args);
@@ -191,7 +198,7 @@ test('a game whose state can\'t be read is left out, and a database without the 
   const store = stubStore({ dashboard_diagnostics: slow, dashboard_fact: (args) => { if (args.p_slug === 'pearl-tide') throw new Error('database_error'); return null; } });
   const rounds = await alertRounds(store, { games });
   expect(rounds.map((r) => r.slug)).toEqual(['other']);
-  expect(store.calls.filter(([fn]) => fn === 'dashboard_upsert_facts').map(([, a]) => a.p_facts[0].game_slug)).toEqual(['other']);
+  expect(store.calls.filter(([fn]) => fn === 'dashboard_alerts_claim').map(([, a]) => a.p_slug)).toEqual(['other']);
 
   const old = stubStore({ dashboard_diagnostics: () => { throw Object.assign(new Error('database_not_migrated'), { code: 'database_not_migrated' }); } });
   expect(await alertRounds(old, { games: GAMES })).toEqual([]);
@@ -211,17 +218,20 @@ test('the webhook\'s sale never evaluates regressions; a sync does, and a failur
   expect(after.calls.map(([fn]) => fn)).toContain('dashboard_diagnostics');
   expect(r.messages.map((m) => m.kind)).toEqual(['alerts']);
 
-  const broken = stubStore({ dashboard_push_changes: [{ game_slug: 'pearl-tide', game: 'Pearl Tide', kind: 'sync', source: 'posthog', failing: true, message: 'down' }], dashboard_diagnostics: slow, dashboard_upsert_facts: null });
-  broken.rpc = ((rpc) => async (fn, args) => { if (fn === 'dashboard_upsert_facts') throw new Error('refused'); return rpc(fn, args); })(broken.rpc);
+  // A state that can't be written is a round not told (nothing goes out that isn't kept as told).
+  const broken = stubStore({ dashboard_push_changes: [{ game_slug: 'pearl-tide', game: 'Pearl Tide', kind: 'sync', source: 'posthog', failing: true, message: 'down' }], dashboard_diagnostics: slow });
+  broken.rpc = ((rpc) => async (fn, args) => { if (fn === 'dashboard_alerts_claim') throw new Error('refused'); return rpc(fn, args); })(broken.rpc);
   const kept = await notifyChanges({}, broken, { games: GAMES });
   expect(kept.messages.map((m) => m.kind)).toEqual(['sync']);
 });
 
 test('a regression reaches the devices that asked for it, or those that asked for sync problems while no device can hold the kind; critical goes out urgent', async () => {
-  const keys = await makeVapidKeys(), env = { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'https://dash.test' };
+  const keys = await makeVapidKeys(), env = { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'https://dash.test', PUSH_HOSTS: 'push.test' };
   const device = (id, kinds) => { const e = nodeCrypto.createECDH('prime256v1'); e.generateKeys(); return { endpoint: `https://push.test/${id}`, p256dh: b64u(e.getPublicKey()), auth: b64u(nodeCrypto.randomBytes(16)), kinds }; };
-  const send = async (subs) => {
-    const hits = [], store = stubStore({ dashboard_push_subscriptions: subs });
+  // `kinds`: what dashboard_push_kinds answers; none (404) is a database from before 20261209000200_alerts.sql.
+  const notMigrated = () => { throw Object.assign(new Error('HTTP 404'), { status: 404 }); };
+  const send = async (subs, kinds = notMigrated) => {
+    const hits = [], store = stubStore({ dashboard_push_subscriptions: subs, dashboard_push_kinds: kinds });
     const fetchImpl = async (url, opts) => { hits.push({ url: String(url), urgency: opts.headers.urgency, topic: opts.headers.topic }); return new Response('', { status: 201 }); };
     const r = await deliver(env, store, alertMessages([{ slug: 'pearl-tide', game: 'Pearl Tide', fired: [{ id: 'all|x', severity: 'critical', title: 'T', body: 'B' }], cleared: [] }]), { fetchImpl });
     return { hits, r, logged: store.calls.find(([fn]) => fn === 'dashboard_push_sent')?.[1] };
@@ -230,7 +240,122 @@ test('a regression reaches the devices that asked for it, or those that asked fo
   const today = await send([device('sync', ['sync']), device('sales', ['sales'])]);
   expect(today.hits).toEqual([{ url: 'https://push.test/sync', urgency: 'high', topic: 'alerts-pearl-tide' }]);
   expect(today.logged.p_log[0]).toMatchObject({ kind: 'alerts', sent: 1 });
-  // Once a device holds 'alerts', only those that asked hear it.
-  const later = await send([device('alerts', ['alerts']), device('sync', ['sync'])]);
+  // Once the database holds 'alerts', only those that asked hear it.
+  const KINDS_NOW = ['alerts', 'downloads', 'players', 'reviews', 'sales', 'sync'];
+  const later = await send([device('alerts', ['alerts']), device('sync', ['sync'])], KINDS_NOW);
   expect(later.hits.map((h) => h.url)).toEqual(['https://push.test/alerts']);
+  // And the last device that turned Regressions off hears nothing of them, whatever else it kept.
+  const off = await send([device('sync', ['sync'])], KINDS_NOW);
+  expect(off.hits).toEqual([]);
+  // A database that can't say (an error that isn't a 404) is taken to hold the kind: no stand-in.
+  expect((await send([device('sync', ['sync'])], () => { throw new Error('HTTP 500'); })).hits).toEqual([]);
+  // A stored endpoint off the known push services is never sent to.
+  const stray = await send([{ ...device('x', ['alerts']), endpoint: 'https://169.254.169.254/latest' }], KINDS_NOW);
+  expect(stray.hits).toEqual([]);
+  expect(stray.r).toMatchObject({ sent: 0, failed: 1 });
+});
+
+test('a step that loses every player fires, whether the snapshot lists it at 0 or leaves it out', () => {
+  const prev = { funnel: funnel(PREV_TO, [group('ios', 'iphone', '*', 100, [1, 0.8])]) };   // 02_Swam: 80 of 100
+  const gone = group('ios', 'iphone', '*', 100, [1]);                                          // 02_Swam missing
+  const fired = one(evaluate(snapOf({ funnel: funnel(TO, [gone]) }, prev), IOS), 'ios|funnel_iphone');
+  expect(fired).toMatchObject({ severity: 'critical', step: '02_Swam', value: 0, base: 0.8 });
+  const zero = { ...gone, steps: [...gone.steps, { key: '02_Swam', in_first: 0, ever: 0 }] };  // as the sync writes it now
+  expect(one(evaluate(snapOf({ funnel: funnel(TO, [zero]) }, prev), IOS), 'ios|funnel_iphone')).toMatchObject({ step: '02_Swam', value: 0 });
+});
+
+test('a comparison on data that is cut short or can\'t tell background losses holds instead of firing', () => {
+  const prev = { load: load(PREV_TO), graphics: graphics(PREV_TO) };
+  const lossy = { load: load(TO), graphics: graphics(TO, { play: 12 }) };
+  expect(one(evaluate(snapOf(lossy, prev), IOS), 'all|context_loss_rate')).toMatchObject({ severity: 'critical' });
+  // The lookup that splits background losses failed: an unlabelled loss after Session:Leave reads as one in play.
+  expect(evaluate(snapOf({ ...lossy, graphics: graphics(TO, { play: 12, lost_split: false }) }, prev), IOS)).toEqual([]);
+  // Firing already: it holds as it was, never "back to normal" on data that can't say.
+  const firing = { 'all|context_loss_rate': { id: 'all|context_loss_rate', severity: 'critical', title: 'held' } };
+  expect(evaluate(snapOf({ ...lossy, graphics: graphics(TO, { play: 0, lost_split: false }) }, prev), { ...IOS, state: firing })).toEqual([{ ...firing['all|context_loss_rate'], held: true }]);
+  // A snapshot the sync cut short at its row limit judges nothing.
+  const cut = (v) => ({ ...v, truncated: true });
+  expect(evaluate(snapOf({ load: cut(load(TO, { first: { n: 120, p90: 30 } })) }, { load: load(PREV_TO) }), IOS)).toEqual([]);
+  expect(evaluate(snapOf({ load: load(TO, { first: { n: 120, p90: 30 } }) }, { load: cut(load(PREV_TO)) }), IOS)).toEqual([]);
+});
+
+test('a failure code is new only against the whole list the window before had, not its top rows', () => {
+  // The window before saw "network" three times, outside its ten busiest rows: its complete list has it.
+  const busy = Array.from({ length: 10 }, (_, i) => ({ sku: `sku${i}`, why: 'loading', platform: 'ios', n: 20, players: 20 }));
+  const before = store(PREV_TO, { not_ready: busy, reasons: [{ platform: 'all', kind: 'not_ready', code: 'loading', n: 200, players: 40 }, { platform: 'all', kind: 'not_ready', code: 'network', n: 3, players: 3 }] });
+  const now = store(TO, { not_ready: [{ sku: 'pearls.pouch', why: 'network', platform: 'ios', n: 3, players: 3 }] });
+  expect(evaluate(snapOf({ store: now }, { store: before }), IOS)).toEqual([]);
+  // A baseline without the whole list can't say what's new: the rule holds.
+  const { reasons, ...old } = before;
+  expect(evaluate(snapOf({ store: now }, { store: old }), IOS)).toEqual([]);
+  // One player failing on two products is one player.
+  const two = store(TO, { errors: [{ sku: 'a', reason: 'E1', platform: 'ios', n: 2, players: 1 }, { sku: 'b', reason: 'E1', platform: 'ios', n: 2, players: 1 }], not_ready: [], reasons: [{ platform: 'all', kind: 'error', code: 'E1', n: 4, players: 1 }] });
+  expect(one(evaluate(snapOf({ store: two }, { store: store(PREV_TO, { errors: [], not_ready: [] }) }), IOS), 'all|store_reason_new:error:E1').body).toBe('1 player in the last 14 days; none in the 14 days to Nov 24.');
+});
+
+test('the baseline is named by its own dates, and a release with no first launches yet holds the version rule', () => {
+  const old = { ...load('2026-09-01'), from: '2026-08-19', to: '2026-09-01' };
+  const snap = snapOf({ load: load(TO, { first: { n: 120, p90: 30 } }) }, { load: old });
+  snap.prev.load.day = '2026-09-01';
+  expect(one(evaluate(snap, IOS), 'ios|load_first_p90').body).toBe('72 first launches in the last 14 days, 72 in the 14 days to Sep 1.');
+  // 1.3.15 has repeat launches only: the first-launch rule doesn't fall back to 1.3.14 against 1.3.13.
+  const versions = { '1.3.15': { repeat: { n: 200, p90: 8 } }, '1.3.14': { first: { n: 60, p90: 30 }, repeat: { n: 200, p90: 8 } }, '1.3.13': { first: { n: 60, p90: 14 }, repeat: { n: 200, p90: 8 } } };
+  const alerts = evaluate(snapOf({ load: load(TO, { versions }) }), IOS);
+  expect(one(alerts, 'ios|version_load_first_p90')).toBeUndefined();
+});
+
+test('a severity that eases is kept, so going back to critical is told; a partial recovery is not "back to normal"', () => {
+  const a = (severity) => ({ id: 'ios|load_first_p90', severity, title: `p90 ${severity}` });
+  const t1 = transitions({}, [a('critical')]);
+  const t2 = transitions(t1.next, [a('warn')]);
+  expect(t2).toMatchObject({ fired: [], cleared: [], changed: true });
+  expect(t2.next['ios|load_first_p90'].severity).toBe('warn');
+  expect(transitions(t2.next, [a('critical')]).fired).toHaveLength(1);
+  // The rule as evaluated: base 14 s, then 23, 18 and 23 s.
+  const prev = { load: load(PREV_TO) }, at = (p90, state) => evaluate(snapOf({ load: load(TO, { first: { n: 120, p90 } }) }, prev), { ...IOS, state });
+  let state = {};
+  const told = [];
+  for (const p90 of [23, 18, 23]) { const t = transitions(state, at(p90, state)); told.push(t.fired.map((x) => x.severity)); state = t.next; }
+  expect(told).toEqual([['critical'], [], ['critical']]);
+
+  const [partial, done] = alertMessages([
+    { slug: 'pearl-tide', game: 'Pearl Tide', fired: [], cleared: [{ id: 'x', title: 'X' }], still: 1 },
+    { slug: 'pearl-tide', game: 'Pearl Tide', fired: [], cleared: [{ id: 'x', title: 'X' }], still: 0 },
+  ]);
+  expect(partial.title).toBe('Pearl Tide: a regression cleared, 1 still open');
+  expect(done.title).toBe('Pearl Tide: back to normal');
+});
+
+test('two rounds at once tell a change once, and a round no device took is told again on the next', async () => {
+  const keys = await makeVapidKeys(), env = { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'https://dash.test', PUSH_HOSTS: 'push.test' };
+  const e = nodeCrypto.createECDH('prime256v1'); e.generateKeys();
+  const phone = { endpoint: 'https://push.test/phone', p256dh: b64u(e.getPublicKey()), auth: b64u(nodeCrypto.randomBytes(16)), kinds: ['alerts'] };
+  const store = stubStore({ dashboard_diagnostics: slow, dashboard_push_subscriptions: [phone], dashboard_push_kinds: ['alerts', 'sync'] });
+  let status = 201;
+  const hits = [], fetchImpl = async (url) => { hits.push(String(url)); return new Response('', { status }); };
+  const T = Date.parse('2026-12-08T20:00:00Z');
+
+  // Two runs (the hourly and the daily workflow) at once: one claims the round, the other finds it claimed.
+  const both = await Promise.all([notifyAlerts(env, store, { fetchImpl, games: GAMES, now: T }), notifyAlerts(env, store, { fetchImpl, games: GAMES, now: T })]);
+  expect(both.map((r) => r.messages.length).sort()).toEqual([0, 1]);
+  expect(hits).toHaveLength(1);
+  expect(store.facts.get(`pearl-tide|${ALERT_STATE}`).pending).toEqual([]);
+
+  // The push service is down when the regression clears: the round waits in the state and goes on the next run.
+  store.answers.dashboard_diagnostics = calm; status = 503;
+  const down = await notifyAlerts(env, store, { fetchImpl, games: GAMES, now: T + 15 * 60000 });
+  expect(down).toMatchObject({ sent: 0, failed: 1 });
+  expect(store.facts.get(`pearl-tide|${ALERT_STATE}`).pending).toMatchObject([{ tries: 1, lease: null }]);
+  status = 201;
+  const back = await notifyAlerts(env, store, { fetchImpl, games: GAMES, now: T + 30 * 60000 });
+  expect(back.messages.map((m) => m.title)).toEqual(['Pearl Tide: back to normal']);
+  expect(back.sent).toBe(1);
+  expect(store.facts.get(`pearl-tide|${ALERT_STATE}`).pending).toEqual([]);
+  // Nothing more to tell.
+  expect((await notifyAlerts(env, store, { fetchImpl, games: GAMES, now: T + 45 * 60000 })).messages).toEqual([]);
+
+  // One that never gets through is dropped after its retries, not kept forever.
+  store.answers.dashboard_diagnostics = slow; status = 503;
+  for (let i = 0; i < 8; i++) await notifyAlerts(env, store, { fetchImpl, games: GAMES, now: T + (4 + i) * 15 * 60000 });
+  expect(store.facts.get(`pearl-tide|${ALERT_STATE}`).pending).toEqual([]);
 });

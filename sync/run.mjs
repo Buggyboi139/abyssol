@@ -65,15 +65,21 @@ export async function sync({ what = 'all', games = loadGames(), zone = loadZone(
       if (res.status === 'ok' || res.write) {
         try {
           wrote = await store.writeMetrics(res.daily || [], res.hourly || []);
-          if (res.facts?.length) await store.writeFacts(res.facts.map((f) => ({ game_slug: game.slug, key: f.key, value: f.value })));
+          // The diagnostics history has its own table (20261209000100_diagnostics.sql): a database without it loses
+          // the history and nothing else, and the run stays ok. It goes before the facts, because the readout's
+          // fact is the clock that holds the next readout off: when the rows were refused for any other reason
+          // (a timeout, a 5xx), the fact says so (history: 'unsaved') and the next run tries again.
+          let facts = res.facts || [];
+          if (res.diagnostics?.length) {
+            try { await store.writeDiagnostics(res.diagnostics.map((d) => ({ game_slug: game.slug, ...d }))); }
+            catch (e) {
+              res = { ...res, message: `${res.message || ''}. Diagnostics history not saved: ${e.message}` };
+              if (e?.status !== 404) facts = facts.map((f) => (f.key === 'posthog.diagnostics' ? { ...f, value: { ...f.value, history: 'unsaved' } } : f));
+            }
+          }
+          if (facts.length) await store.writeFacts(facts.map((f) => ({ game_slug: game.slug, key: f.key, value: f.value })));
         }
         catch (e) { res = { status: 'error', message: `Pulled, but the database refused the rows: ${e.message}` }; }
-        // The diagnostics history has its own table (20261209000100_diagnostics.sql): a database without it loses
-        // the history and nothing else, and the run stays ok.
-        if (res.status !== 'error' && res.diagnostics?.length) {
-          try { await store.writeDiagnostics(res.diagnostics.map((d) => ({ game_slug: game.slug, ...d }))); }
-          catch (e) { res = { ...res, message: `${res.message || ''}. Diagnostics history not saved: ${e.message}` }; }
-        }
       }
       runs.push({ source: name, game_slug: game.slug, status: res.status, message: res.message || '', rows: wrote });
       log(`${res.status.padEnd(7)} ${game.slug.padEnd(16)} ${name.padEnd(14)} ${say(res)}`);

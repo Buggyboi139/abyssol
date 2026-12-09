@@ -31,12 +31,13 @@ export function db(env, fetchImpl = fetch) {
 
 /**
  * A game's diagnostics snapshots (dashboard_diagnostics: this window's sections, and under `prev` the ones a window
- * before), or null when there are none to read: the migration isn't applied yet, or the call failed. A page never
- * fails for them; the panels draw their empty states. The window is the one the sync writes (config/games.json).
+ * before), null when there are none to read (the migration isn't applied yet), or { unavailable: true } when the call
+ * failed, so the page can say the regressions weren't checked rather than that there are none. A page never fails
+ * for them; the panels draw their empty states. The window is the one the sync writes (config/games.json).
  */
 export async function diagnosticsOf(store, slug, windowDays = windowOf((config.games || []).find((g) => g.slug === slug))) {
   try {
     const d = await store.rpc('dashboard_diagnostics', { p_slug: slug, p_window: windowDays }, { quiet: true });
     return d && typeof d === 'object' && !Array.isArray(d) ? d : null;
-  } catch { return null; }
+  } catch (e) { return e?.code === 'database_not_migrated' ? null : { unavailable: true }; }
 }

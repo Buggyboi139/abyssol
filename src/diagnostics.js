@@ -72,7 +72,7 @@ function loadPanel(L, kit, d) {
       h('div', { class: 'tstats' },
         tileOf(kit, 'First launch p90', secs(L.first?.p90), sub(L.first), L.first && delta(L.first.delta, W)),
         tileOf(kit, 'Repeat launch p90', secs(L.repeat?.p90), sub(L.repeat), L.repeat && delta(L.repeat.delta, W)),
-        tileOf(kit, 'Quit while loading', sd.rate == null ? int(sd.n) : pct(sd.rate), sd.rate == null ? `${plural(sd.players, 'player')}` : `${int(sd.n)} of ${int(L.launches ?? 0)} launches`, delta(sd.delta, W)),
+        tileOf(kit, 'Quit while loading', sd.rate == null ? int(sd.n) : pct(sd.rate), sd.rate == null ? `${plural(sd.players, 'player')}` : `${int(sd.n)} of ${int(sd.launches ?? 0)} launches`, delta(sd.delta, W)),
         tileOf(kit, 'Stopped while loading', int(L.stopped.n), plural(L.stopped.players, 'player')),
         tileOf(kit, 'Did not start', int(L.no_start.n), plural(L.no_start.players, 'player'))),
       rows.length

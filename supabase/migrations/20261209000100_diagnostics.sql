@@ -1,7 +1,8 @@
 -- Windowed diagnostics: what can't be added up from days (percentiles, different players, device
--- tables, funnels by version). One row a game, section, window and reporting day: a later run the
--- same day replaces it, earlier days stay, so a window can be set beside the one before it. The
--- page reads the latest readout from the fact posthog.diagnostics; this table is its history.
+-- tables, funnels by version). One row a game, section (load, graphics, funnel, store), window and
+-- reporting day: a later run the same day replaces it, earlier days stay, so a window can be set beside
+-- the one before it. The PostHog sync writes the rows (sync/sources/posthog_diag.mjs); the game page,
+-- the overview and the regression push read them with dashboard_diagnostics (server/diagnostics.js).
 -- Row level security is on with no policies, as on every table here.
 --
 -- Additive only: it touches no existing object. Apply this file alone (the SQL editor or

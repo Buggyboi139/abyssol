@@ -1,6 +1,7 @@
 // The diagnostics panels' view model, their Markdown, and the API end to end: first against a database without the
-// diagnostics migration (every panel an empty state, no regressions, nothing fails), then with the contract's table
-// and functions created in the local database and a snapshot in it.
+// diagnostics migration (every panel an empty state, no regressions, nothing fails), then with the migration applied
+// and a snapshot in it.
+import fs from 'node:fs';
 import { test, expect, beforeAll } from 'bun:test';
 import { makeDb, dbFetch, LOCAL_KEY } from '../scripts/localdb.mjs';
 import { hashPassword } from '../server/auth.js';
@@ -60,14 +61,15 @@ test('the first-minutes funnel is a cohort: a share never passes 100%, and each 
   bad.steps[1].in_first = 80;                                                   // more than the cohort: bad data
   const snap = snapOf({ funnel: funnel(TO, [...groups().filter((g) => g.form !== 'iphone'), bad]) });
   const all = view(snap).extras.diagnostics.funnel;
-  expect(all.classes.map((c) => c.id)).toEqual(['all', 'iphone', 'ipad', 'phone']);
+  expect(all.classes.map((c) => c.id)).toEqual(['all', 'iphone', 'ipad', 'android']);
   for (const c of all.classes) for (const s of c.steps) expect(s.share).toBeLessThanOrEqual(1);
   expect(all.classes[1].steps[1].share).toBe(1);
   expect(all.labels).toEqual(['Loaded', 'Swam', 'Dressed', 'Runway']);
   const ios = view(snap, { platform: 'ios' }).extras.diagnostics.funnel;
   expect(ios.classes.map((c) => c.id)).toEqual(['ios', 'iphone', 'ipad']);
   expect(ios.classes.map((c) => c.label)).toEqual(['All iOS', 'iPhone', 'iPad']);
-  expect(view(snap, { platform: 'android' }).extras.diagnostics.funnel.classes.map((c) => c.id)).toEqual(['android', 'phone']);
+  // Android is one form: its view has its own row and nothing to split it by.
+  expect(view(snap, { platform: 'android' }).extras.diagnostics.funnel.classes.map((c) => [c.id, c.label])).toEqual([['android', 'All Android']]);
   expect(all.stuck.areas).toEqual([{ area: 'Sea', n: 3 }, { area: 'Reef', n: 2 }]);
 });
 
@@ -143,29 +145,9 @@ test('the digest is Markdown from the body alone: regressions, then each section
 
 const DB = 'http://db.test';
 let pg, call, cookie;
-// The diagnostics contract as the sync's migration defines it (supabase/migrations/20261209000100_diagnostics.sql on
-// the sync's branch), created here in the test's own database only.
-const CONTRACT = `
-create table if not exists public.game_diagnostics (
-  game_slug text not null references public.games (slug) on delete cascade,
-  section text not null check (section ~ '^[a-z][a-z0-9_]{0,39}$'),
-  window_days int not null check (window_days between 1 and 90),
-  day date not null,
-  value jsonb not null check (jsonb_typeof(value) = 'object'),
-  updated_at timestamptz not null default now(),
-  primary key (game_slug, section, window_days, day));
-create or replace function public.dashboard_diagnostics(p_slug text, p_window int default 14, p_day date default null)
-returns jsonb language sql stable security invoker set search_path = public as $$
-  with cur as (
-    select distinct on (section) section, day, value, updated_at from game_diagnostics
-    where game_slug = p_slug and window_days = p_window and (p_day is null or day <= p_day) order by section, day desc),
-  prev as (
-    select distinct on (d.section) d.section, d.day, d.value from game_diagnostics d join cur c on c.section = d.section
-    where d.game_slug = p_slug and d.window_days = p_window and d.day <= c.day - p_window order by d.section, d.day desc)
-  select jsonb_build_object('slug', p_slug, 'window_days', p_window,
-    'sections', coalesce((select jsonb_object_agg(section, jsonb_build_object('day', day, 'at', updated_at, 'value', value)) from cur), '{}'::jsonb),
-    'prev', coalesce((select jsonb_object_agg(section, jsonb_build_object('day', day, 'value', value)) from prev), '{}'::jsonb))
-$$;`;
+// The diagnostics migration, the real file: the tests take it out to stand for a database it hasn't reached yet,
+// then put it back.
+const MIGRATION = fs.readFileSync(new URL('../supabase/migrations/20261209000100_diagnostics.sql', import.meta.url), 'utf8');
 
 beforeAll(async () => {
   pg = await makeDb();
@@ -177,6 +159,7 @@ beforeAll(async () => {
 });
 
 test('before the diagnostics migration the game and the overview still answer, with empty panels and no regressions', async () => {
+  await pg.exec('drop function public.dashboard_diagnostics(text, int, date); drop function public.dashboard_upsert_diagnostics(jsonb); drop table public.game_diagnostics;');
   const v = await (await call('/api/game/pearl-tide?range=7d', { headers: { cookie } })).json();
   expect(v.alerts).toEqual([]);
   for (const k of ['load', 'gfx', 'funnel', 'store']) expect(v.extras.diagnostics[k].empty).toBeTruthy();
@@ -188,7 +171,7 @@ test('before the diagnostics migration the game and the overview still answer, w
 });
 
 test('with the snapshots in the database the page reads them and the regressions they show', async () => {
-  await pg.exec(CONTRACT);
+  await pg.exec(MIGRATION);
   const today = new Date().toISOString().slice(0, 10), before = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
   const rows = [
     ...Object.entries({ ...full(today), load: load(today, { first: { n: 120, p90: 21 } }) }).map(([section, value]) => [section, today, value]),

@@ -1,6 +1,7 @@
 // The sync's side of the diagnostics: who counts as a player, the readout's numbers from a fixed cast, the
 // migrations (game_diagnostics and the alerts kind) in a local Postgres, the hourly throttle, and the sync staying
-// ok when the database doesn't have the new table yet. (test/diagnostics.test.js is the server's and the page's.)
+// ok when the database doesn't have the new table yet. (test/diagnostics.test.js is the server's and the page's;
+// test/diag-e2e.test.js runs a sync through the database to the API, the Markdown and the push.)
 import { test, expect, beforeAll } from 'bun:test';
 import { makeDb, dbFetch, rpc, LOCAL_KEY } from '../scripts/localdb.mjs';
 import { sync } from '../sync/run.mjs';
@@ -73,41 +74,54 @@ test('the readout from a fixed cast: loads, graphics, the first five minutes and
   const { fact, snapshots, unlisted } = readout();
   expect(fact).toMatchObject({ v: 1, zone: ZONE, window_days: 14, first_secs: 300, players: 12, excluded: { listed: 0, emulator: 1, review: 0, unlisted: 1 }, truncated: false });
   expect(unlisted).toEqual(['iOS 9.9.9']);
-  expect(snapshots.map((s) => s.section)).toEqual(['load', 'gfx', 'funnel5', 'store']);
-  const at = (section, p = 'all') => snapshots.find((s) => s.section === section).value.platforms[p];
-  expect(snapshots[0].value).toMatchObject({ window_days: 14, players: 12, excluded: { emulator: 1, unlisted: 1 } });
+  // The sections and their shapes are the contract server/diagnostics.js reads (test/diag-fixture.mjs).
+  expect(snapshots.map((s) => s.section)).toEqual(['load', 'graphics', 'funnel', 'store']);
+  const at = (section) => snapshots.find((s) => s.section === section).value;
+  for (const s of snapshots) expect(s.value).toMatchObject({ window_days: 14, players: 12, excluded: { emulator: 1, unlisted: 1 }, truncated: false });
+  const row = (p, v, kind) => at('load').loads.find((r) => r.platform === p && r.version === v && r.kind === kind);
 
   // First launches 8, 10, 11, 12, 15, 16, 17, 30, 30, 40 s; repeat launches without the 900 s one.
   const load = at('load');
-  expect(load.first).toEqual({ n: 10, avg: 18.9, p50: 16, p90: 40 });
-  expect(load.repeat).toEqual({ n: 12, avg: 17.2, p50: 10, p90: 25 });
-  expect(load).toMatchObject({ outliers: 1, startup_deaths: { events: 1, players: 1 }, stopped: 0, devices: [] });
-  expect(at('load', 'ios').first).toMatchObject({ n: 7, p50: 12, p90: 40 });
-  expect(at('load', 'android').first).toMatchObject({ n: 3, p50: 16, p90: 17 });
-  expect(load.versions.map((v) => v.version)).toEqual(['1.3.13', '1.3.12']);
+  expect(row('all', '*', 'first')).toEqual({ platform: 'all', version: '*', kind: 'first', n: 10, players: 10, p50: 16, p75: 30, p90: 40 });
+  expect(row('all', '*', 'repeat')).toEqual({ platform: 'all', version: '*', kind: 'repeat', n: 12, players: 9, p50: 10, p75: 20, p90: 25 });
+  expect(row('ios', '*', 'first')).toMatchObject({ n: 7, p50: 12, p90: 40 });
+  expect(row('android', '*', 'first')).toMatchObject({ n: 3, p50: 16, p90: 17 });
+  expect(row('ios', '1.3.12', 'repeat')).toMatchObject({ n: 4, players: 1, p90: 13 });
+  expect(row('all', '1.3.12', 'first')).toBeUndefined(); // a kind with no launches has no row
+  expect(load).toMatchObject({ outliers: 1, stopped: { n: 0, players: 0 }, no_start: { n: 0, players: 0 }, slowest: [] });
+  expect(load.startup_deaths).toEqual({ n: 1, players: 1, by_version: { '1.3.13': 1, '1.3.12': 0 } });
 
-  const gfx = at('gfx');
-  expect(gfx).toMatchObject({ launches: 23, players: 12, context_lost: { events: 2, players: 2, play: 1, background: 1, loading: 0 } });
-  expect(gfx.lite).toEqual({ players: 3, by_model: 2, after_loss: 1, sticky: 1, sticky_of: 1, levels: { 1: 2, 2: 1 } });
-  expect(gfx.tiers).toEqual([{ device: '430x932_3', class: 'iphone', start: 3, settled: 1, players: 1 }]);
+  const gfx = at('graphics');
+  expect(gfx.context_lost).toEqual({ play: { n: 1, players: 1 }, background: { n: 1, players: 1 }, loading: { n: 0, players: 0 }, by_version: { '1.3.13': { play: 0, background: 1, loading: 0 }, '1.3.12': { play: 1, background: 0, loading: 0 } } });
+  expect(gfx.midplay_deaths).toEqual({ n: 0, players: 0 });
+  // The iPads are Lite 1 by model; the flagship went Lite 2 after a loss and stayed on it both launches since.
+  expect(gfx.lite).toEqual({ 1: { players: 2, by_model: 2, launches_after: 0, launches_lite: 0, sticky: null }, 2: { players: 1, by_model: 0, launches_after: 2, launches_lite: 2, sticky: 1 } });
+  expect(gfx.levels).toEqual([
+    { device: '393x852_3', form: 'iphone', platform: 'ios', players: 4, levels: { 4: 4 }, lite: 0, flagship: false },
+    { device: '810x1080_2', form: 'ipad', platform: 'ios', players: 2, levels: { 2: 2 }, lite: 2, flagship: false },
+    { device: '430x932_3', form: 'iphone', platform: 'ios', players: 1, levels: { 1: 1 }, lite: 1, flagship: true },
+  ]);
   expect(gfx.flagships_low).toEqual([{ device: '430x932_3', platform: 'ios', players: 1, at_level_1: 1, lite_2: 1 }]);
-  expect(at('gfx', 'android').context_lost.events).toBe(0);
 
-  const f = at('funnel5');
-  expect(f.window_secs).toBe(300);
-  expect(Object.keys(f.classes)).toEqual(['all', 'iphone', 'ipad', 'android']);
-  expect(f.classes.all.n).toBe(10);
-  expect(f.classes.all.steps).toEqual([{ key: '01_Loaded', players: 10, ever: 10 }, { key: '02_Wardrobe', players: 10, ever: 10 }, { key: '03_Gift', players: 4, ever: 4 }, { key: '04_Tapped', players: 0, ever: 2 }]);
-  expect([f.classes.iphone.n, f.classes.ipad.n, f.classes.android.n]).toEqual([5, 2, 3]);
-  expect(Object.keys(at('funnel5', 'ios').classes)).toEqual(['all', 'iphone', 'ipad']);
-  expect(f.stuck).toEqual({ events: 1, players: 1, areas: { Sea: 1 } });
+  const f = at('funnel');
+  expect(f).toMatchObject({ first_secs: 300, first_event: 'FTUE:01_Loaded', stuck: { n: 1, players: 1, areas: { Sea: 1 } } });
+  const g = (p, form = '*', v = '*') => f.groups.find((x) => x.platform === p && x.form === form && x.version === v);
+  expect(f.groups.map((x) => `${x.platform}/${x.form}/${x.version}`)).toEqual(['all/*/*', 'ios/*/*', 'ios/iphone/*', 'ios/ipad/*', 'ios/*/1.3.13', 'android/*/*', 'android/android/*', 'android/*/1.3.13']);
+  expect(g('all').players).toBe(10);
+  expect(g('all').steps).toEqual([{ key: '01_Loaded', in_first: 10, ever: 10 }, { key: '02_Wardrobe', in_first: 10, ever: 10 }, { key: '03_Gift', in_first: 4, ever: 4 }, { key: '04_Tapped', in_first: 0, ever: 2 }]);
+  expect([g('ios', 'iphone').players, g('ios', 'ipad').players, g('android', 'android').players]).toEqual([5, 2, 3]);
 
   const store = at('store');
-  expect(store).toMatchObject({ attempts: 4, sheets: 4, bought: 2, opens: 1, opens_short: 1 });
-  expect(store.errors).toEqual({ events: 2, players: 2, reasons: [{ code: 'unknown', events: 2, players: 2 }] });
-  expect(store.not_ready).toEqual({ events: 1, players: 1, reasons: [{ code: 'loading', events: 1 }] });
-  expect(store.currency).toEqual([{ currency: 'USD', taps: 2, sheets: 2, bought: 1, errors: 1, cancels: 0 }, { currency: 'MXN', taps: 2, sheets: 2, bought: 1, errors: 1, cancels: 0 }]);
-  expect(store.shortage).toEqual({ event: 'Pearls:Short', events: 2, players: 2, then_tapped: 2, then_bought: 2, left_unbought: { events: 1, players: 1 } });
+  expect(store.funnel).toEqual({ open: 1, tap: 4, sheet: 4, bought: 2, cancel: 0, pending: 0, error: 2, not_ready: 1 });
+  // Store:Error's value is the seconds the sheet was up; the games send no reason yet.
+  expect(store.errors).toEqual([
+    { sku: 'pearls.handful', reason: null, platform: 'ios', version: '1.3.13', n: 1, players: 1, sheet_secs_p50: 9 },
+    { sku: 'pearls.pouch', reason: null, platform: 'android', version: '1.3.13', n: 1, players: 1, sheet_secs_p50: 4 },
+  ]);
+  expect(store.not_ready).toEqual([{ sku: 'pearls.pouch', why: 'loading', n: 1, players: 1 }]);
+  expect(store.shortage).toEqual({ event: 'Pearls:Short', n: 2, players: 2, short_p50: 40, opens_short: 1, opens_browse: 0, from: { wardrobe: 1 }, then_tapped: 2, then_bought: 2, left_unbought: { n: 1, players: 1 } });
+  // The currency split stays in the fact's ranges.
+  expect(fact.ranges['7d'].all.cur.store.currency).toEqual([{ currency: 'USD', taps: 2, sheets: 2, bought: 1, errors: 1, cancels: 0 }, { currency: 'MXN', taps: 2, sheets: 2, bought: 1, errors: 1, cancels: 0 }]);
 });
 
 test('the fact carries every range this period and the one before, and the alerts\' last day and newest version', () => {
@@ -118,8 +132,8 @@ test('the fact carries every range this period and the one before, and the alert
   expect(fact.ranges['7d'].all.prev.load.first.n).toBe(0);
   expect(fact.ranges['30d'].all.cur.load.first.n).toBe(11); // the flagship's first launch, 20 days back
   expect(fact.ranges['7d'].ios.cur.funnel5.classes.android).toBeUndefined();
-  // Detail stays in the history rows; the fact rides on every page load.
-  expect(fact.ranges['7d'].all.cur.load.versions).toBeUndefined();
+  // Detail stays in the history rows.
+  expect(fact.ranges['7d'].all.cur.parts).toBeUndefined();
 
   const w = fact.watch.all;
   expect(w.cur).toMatchObject({ load_first: { n: 1, p90: 11 }, launches: 1, funnel5: { iphone: { n: 1, done: 1 }, ipad: { n: 0, done: 0 }, android: { n: 0, done: 0 } }, funnel5_step: '02_Wardrobe' });
@@ -141,12 +155,13 @@ test('a loss before the game appeared is a loading loss, a labelled one is taken
     ...Array.from({ length: 10 }, (_, i) => ({ id: 'a', ts: s(t + i * H), event: 'Load:Ready', value: 20 + i, version: '1.3.13' })),
     { id: 'a', ts: s(t + 30 * 60000), event: 'Load:ContextLost:Back' },
   ].reverse();
-  const { snapshots } = build({ players, events, lost: [] }, { rules: RULES, platforms: ['android'], today, now, zone: ZONE, cfg: settings(pearl()) });
-  const gfx = snapshots.find((x) => x.section === 'gfx').value.platforms.all, load = snapshots.find((x) => x.section === 'load').value.platforms.all;
-  expect(gfx.context_lost).toMatchObject({ events: 2, loading: 1, background: 1, play: 0 });
-  expect(load.devices).toEqual([{ device: 'SM-A035F', class: 'android', n: 10, p50: 25, p90: 29, first_p90: 20, repeat_p90: 29 }]);
-  const store = snapshots.find((x) => x.section === 'store').value.platforms.all;
-  expect(store.currency).toEqual([]);
+  const { fact, snapshots } = build({ players, events, lost: [] }, { rules: RULES, platforms: ['android'], today, now, zone: ZONE, cfg: settings(pearl()) });
+  const gfx = snapshots.find((x) => x.section === 'graphics').value, load = snapshots.find((x) => x.section === 'load').value;
+  expect(gfx.context_lost).toMatchObject({ play: { n: 0 }, loading: { n: 1, players: 1 }, background: { n: 1, players: 1 } });
+  expect(load.slowest).toEqual([{ device: 'SM-A035F', form: 'android', platform: 'android', n: 10, players: 1, p50: 25, p90: 29 }]);
+  // With Android alone, no iOS rows anywhere.
+  expect(load.loads.map((r) => r.platform)).not.toContain('ios');
+  expect(fact.ranges['7d'].all.cur.store.currency).toEqual([]);
   expect(doneStep({ funnel5: { classes: { all: { n: 0, steps: [] } } } }, { done_step: null })).toBeNull();
   expect(doneStep(null, { done_step: '03_Gift' })).toBe('03_Gift');
 });
@@ -165,40 +180,27 @@ test('game_diagnostics: a later run the same day replaces the row, a new day add
   expect(await rpc(pg, 'dashboard_upsert_diagnostics', { p_rows: [row({ value: { players: 2 } })] })).toBe(1);
   expect(await rpc(pg, 'dashboard_upsert_diagnostics', { p_rows: [row({ day: '2026-11-20', value: { players: 7 } }), row({ day: '2026-12-03', value: { players: 5 } })] })).toBe(2);
   // Two rows for one key in a call: the last one wins, with no "cannot affect row a second time".
-  expect(await rpc(pg, 'dashboard_upsert_diagnostics', { p_rows: [row({ section: 'gfx', value: { a: 1 } }), row({ section: 'gfx', value: { a: 2 } })] })).toBe(1);
+  expect(await rpc(pg, 'dashboard_upsert_diagnostics', { p_rows: [row({ section: 'graphics', value: { a: 1 } }), row({ section: 'graphics', value: { a: 2 } })] })).toBe(1);
   expect(await rpc(pg, 'dashboard_upsert_diagnostics', { p_rows: [row({ game_slug: 'nope' }), row({ value: [1, 2] })] })).toBe(0);
   await expect(rpc(pg, 'dashboard_upsert_diagnostics', { p_rows: [row({ section: 'Bad Name' })] })).rejects.toThrow();
   const got = await pg.query(`select section, day::text as day, value from game_diagnostics where game_slug = 'game-4' order by section, day`);
-  expect(got.rows.map((r) => `${r.section} ${r.day} ${JSON.stringify(r.value)}`)).toEqual(['gfx 2026-12-08 {"a":2}', 'load 2026-11-20 {"players":7}', 'load 2026-12-03 {"players":5}', 'load 2026-12-08 {"players":2}']);
+  expect(got.rows.map((r) => `${r.section} ${r.day} ${JSON.stringify(r.value)}`)).toEqual(['graphics 2026-12-08 {"a":2}', 'load 2026-11-20 {"players":7}', 'load 2026-12-03 {"players":5}', 'load 2026-12-08 {"players":2}']);
 
   // The newest row a section, and beside it the newest one a whole window older (not the one 5 days back).
   const d = await rpc(pg, 'dashboard_diagnostics', { p_slug: 'game-4', p_window: 14 });
   expect(d.sections.load).toMatchObject({ day: '2026-12-08', value: { players: 2 } });
   expect(d.prev.load).toMatchObject({ day: '2026-11-20', value: { players: 7 } });
-  expect(d.prev.gfx).toBeUndefined();
+  expect(d.prev.graphics).toBeUndefined();
   expect((await rpc(pg, 'dashboard_diagnostics', { p_slug: 'game-4', p_window: 14, p_day: '2026-12-05' })).sections.load.day).toBe('2026-12-03');
   expect(await rpc(pg, 'dashboard_diagnostics', { p_slug: 'nope' })).toEqual({ slug: 'nope', window_days: 14, sections: {}, prev: {} });
 });
 
-test('alerts: the kind is kept, an alert is told once when it fires and once when it clears, and a game not read is left alone', async () => {
+test('alerts: the kind is kept, and every device that already had notifications on gets it', async () => {
   const sub = { p_endpoint: 'https://push.test/alerts-device', p_p256dh: 'k', p_auth: 'a' };
   expect(await rpc(pg, 'dashboard_push_subscribe', { ...sub, p_kinds: ['sales', 'alerts', 'nonsense'] })).toEqual({ kinds: ['alerts', 'sales'] });
   expect(await rpc(pg, 'dashboard_push_subscribe', { ...sub, p_endpoint: 'https://push.test/default' })).toEqual({ kinds: ['alerts', 'downloads', 'players', 'reviews', 'sales', 'sync'] });
-
-  const firing = [{ game_slug: 'pearl-tide', platform: 'ios', rule: 'load_first_p90', severity: 'critical', title: 'First-launch load p90 22.0 s, was 14.1 s', body: '58 first launches in the last 24 hours, iOS', value: 22, base: 14.1, n: 58 }];
-  const told = await rpc(pg, 'dashboard_push_alerts', { p_firing: firing, p_games: ['pearl-tide'] });
-  expect(told).toHaveLength(1);
-  expect(told[0]).toMatchObject({ game_slug: 'pearl-tide', game: 'Pearl Tide', kind: 'alerts', platform: 'ios', rule: 'load_first_p90', severity: 'critical', firing: true, value: 22, base: 14.1, n: 58 });
-  expect(await rpc(pg, 'dashboard_push_alerts', { p_firing: firing, p_games: ['pearl-tide'] })).toEqual([]);
-  // A round that couldn't read Pearl Tide never says it is back to normal.
-  expect(await rpc(pg, 'dashboard_push_alerts', { p_firing: [], p_games: ['chillwater-lake'] })).toEqual([]);
-  const cleared = await rpc(pg, 'dashboard_push_alerts', { p_firing: [], p_games: ['pearl-tide'] });
-  expect(cleared).toHaveLength(1);
-  expect(cleared[0]).toMatchObject({ rule: 'load_first_p90', platform: 'ios', firing: false });
-  expect(await rpc(pg, 'dashboard_push_alerts', { p_firing: [], p_games: ['pearl-tide'] })).toEqual([]);
-  // A firing row for a game outside p_games, or for no game at all, is ignored.
-  expect(await rpc(pg, 'dashboard_push_alerts', { p_firing: [{ ...firing[0], game_slug: 'nope' }, firing[0]], p_games: ['nope'] })).toEqual([]);
-  // The other watched numbers still work beside the alert keys.
+  // The state of what is firing lives in the game's fact alerts.state (server/notify.js), not in a function of its own.
+  expect((await pg.query(`select count(*)::int as n from pg_proc where proname = 'dashboard_push_alerts'`)).rows[0].n).toBe(0);
   expect(Array.isArray(await rpc(pg, 'dashboard_push_changes', {}))).toBe(true);
 });
 
@@ -212,9 +214,9 @@ test('a sync writes the readout fact and four history rows, then waits out the h
   expect(fact).toMatchObject({ v: 1, today, players: 12, excluded: { emulator: 1, unlisted: 1 } });
   expect(fact.ranges['7d'].all.cur.load.first).toEqual({ n: 10, avg: 18.9, p50: 16, p90: 40 });
   const rows = await pg.query(`select section, window_days, day::text as day, updated_at from game_diagnostics where game_slug = 'pearl-tide' order by section`);
-  expect(rows.rows.map((r) => `${r.section} ${r.window_days} ${r.day}`)).toEqual(['funnel5 14 ' + today, 'gfx 14 ' + today, 'load 14 ' + today, 'store 14 ' + today]);
+  expect(rows.rows.map((r) => `${r.section} ${r.window_days} ${r.day}`)).toEqual(['funnel 14 ' + today, 'graphics 14 ' + today, 'load 14 ' + today, 'store 14 ' + today]);
   const d = await rpc(pg, 'dashboard_diagnostics', { p_slug: 'pearl-tide' });
-  expect(d.sections.gfx.value.platforms.all.context_lost).toMatchObject({ play: 1, background: 1 });
+  expect(d.sections.graphics.value.context_lost).toMatchObject({ play: { n: 1 }, background: { n: 1 } });
   const cohorts = await rpc(pg, 'dashboard_fact', { p_slug: 'pearl-tide', p_key: 'posthog.cohorts' });
   expect(cohorts.excluded).toMatchObject({ review: 0, unlisted: 0 });
   expect(cohorts.truncated).toBe(false);

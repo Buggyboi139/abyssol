@@ -8,12 +8,12 @@
 // graphics level (the daily gfx_level rows count a player again every day).
 // Daily counters beside the funnels: load_stopped, help_stuck (and help_stuck:<area>), shortage (the
 // configured posthog.diagnostics.shortage_event), store_error:<product>, store_notready:<why>,
-// store_open_short, gfx_lite:<1|2>. Once an hour, the diagnostics readout (fact posthog.diagnostics and
-// rows for game_diagnostics; sync/sources/posthog_diag.mjs).
+// store_open_short, gfx_lite:<1|2>. Once an hour, the diagnostics readout (rows for game_diagnostics, which
+// the dashboard's panels and regressions read, and the fact posthog.diagnostics; sync/sources/posthog_diag.mjs).
 //
 // What the game must send for this to fill in (README.md, PostHog events):
 //   - event names as the game's analytics ids: FTUE:01_Loaded, Load:Ready, Store:Tap:<product>,
-//     Session:UncleanExit:<Loading|Playing>, Gfx:Level:<1-6>, App:Error; for the diagnostics also Load:ContextLost,
+//     Session:UncleanExit:<Loading|Playing>, Gfx:Level:<1-6>, App:Error; for the diagnostics also Load:ContextLost[:Back|:Front],
 //     Load:Stopped, Gfx:Lite:<n> (value 0: lite by model), Device:Screen:<w>x<h>_<dpr>, Help:Stuck:<area>,
 //     Store:Error:<product>, Store:NotReady:<product>:<why>, Shop:Open:<from>:<short|browse>:<store state>
 //   - a `platform` property of ios or android (PostHog's own $os is the fallback)
@@ -85,7 +85,7 @@ export async function run(ctx) {
   // a launch; else Session:Open:* or FTUE:01_Loaded). With them: how long the
   // launches took, and how many lost the graphics context or fell back to lite graphics.
   await step('actives', async () => {
-    const r = await hogql(`select ${D} as day, ${P} as platform, uniq(distinct_id) as users, uniq(properties.$session_id) as sessions, countIf(event = 'Load:Ready') as loads, countIf(event like 'Session:Open:%' or event = 'FTUE:01_Loaded') as opens, sumIf(toFloat(properties.value), event = 'Load:Ready') as load_secs, countIf(event = 'Load:ContextLost') as lost, uniqIf(distinct_id, event like 'Gfx:Lite:%') as lite from events where ${span(from, end)} group by day, platform order by day limit 50000`);
+    const r = await hogql(`select ${D} as day, ${P} as platform, uniq(distinct_id) as users, uniq(properties.$session_id) as sessions, countIf(event = 'Load:Ready') as loads, countIf(event like 'Session:Open:%' or event = 'FTUE:01_Loaded') as opens, sumIf(toFloat(properties.value), event = 'Load:Ready') as load_secs, countIf(event like 'Load:ContextLost%') as lost, uniqIf(distinct_id, event like 'Gfx:Lite:%') as lite from events where ${span(from, end)} group by day, platform order by day limit 50000`);
     zero(['dau', 'sessions', 'loads', 'load_secs', 'context_lost', 'gfx_lite']);
     for (const x of r) {
       const d = day(x.day);

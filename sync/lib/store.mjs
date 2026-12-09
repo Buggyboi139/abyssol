@@ -49,12 +49,6 @@ export class Store {
     return this.rpc('dashboard_upsert_diagnostics', { p_rows: rows });
   }
 
-  /** A game's newest snapshot for each section and the one a window before it, or null (also in a dry run with no database). */
-  async diagnostics(game, windowDays = 14) {
-    if (!this.url || !this.key) return null;
-    return this.rpc('dashboard_diagnostics', { p_slug: game, p_window: windowDays });
-  }
-
   /** The value kept under a game's fact key, or null (also in a dry run with no database). */
   async fact(game, key) {
     if (!this.url || !this.key) return null;

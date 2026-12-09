@@ -3,7 +3,7 @@
 // both inside the same snapshot. Pure: no I/O. The page evaluates statelessly on every request; the push
 // (server/notify.js) passes what is already firing so a rule clears on its lower threshold instead of flapping.
 // The same title and body feed the page, the Markdown digest and the notification, so the three never disagree.
-import { section, loadsOf, launchesOf, lostInFront, groupOf, stepShares, stepLabel, reasonsOf, newestFirst, PLATFORM_WORD, FORMS, WINDOW_DAYS } from './diagnostics.js';
+import { section, loadsOf, launchesOf, lostInFront, groupOf, stepShares, stepLabel, reasonsOf, newestFirst, PLATFORM_WORD, FORMS, FORMS_OF, WINDOW_DAYS } from './diagnostics.js';
 
 /**
  * Thresholds. A ratio rule fires at `fire` times the base and clears under `clear` times it; `gap` (seconds) and
@@ -106,7 +106,8 @@ export function evaluate(snap, { live = ['ios', 'android'], state = {} } = {}) {
   const launchVersions = versionsOf(rowsOf(load?.loads).filter((x) => ['all', 'ios', 'android'].includes(x.platform)).map((x) => x.version));
   const rates = [
     ['startup_death_rate', 'Quit while loading on', ['quit while loading', 'quits while loading'],
-      (s, v) => (s ? (v === '*' ? Number(s.startup_deaths?.n) || 0 : Number(s.startup_deaths?.by_version?.[v]) || null) : null), load, loadPrev],
+      // A version the snapshot lists with 0 deaths is 0; one it doesn't list can't be judged.
+      (s, v) => { const d = s?.startup_deaths, bv = d?.by_version; return !s ? null : v === '*' ? Number(d?.n) || 0 : bv && typeof bv === 'object' && v in bv ? Number(bv[v]) || 0 : null; }, load, loadPrev],
     ['context_loss_rate', 'Graphics lost in play or loading on', ['loss in play or loading', 'losses in play or loading'],
       (s, v) => (s ? lostInFront(s, v) : null), gfx, gfxPrev],
   ];
@@ -132,9 +133,8 @@ export function evaluate(snap, { live = ['ios', 'android'], state = {} } = {}) {
 
   // ---- The first minutes: each form of each live platform, and each platform's newest version ----
   const mins = Math.round((Number(funnel?.first_secs) || 300) / 60);
-  const forms = { ios: ['iphone', 'ipad'], android: ['phone', 'tablet'] };
   for (const p of live) {
-    for (const f of forms[p]) {
+    for (const f of FORMS_OF[p]) {
       const id = `${p}|funnel_${f}`, cur = groupOf(funnel, p, f), base = groupOf(funnelPrev, p, f), j = funnelJudge(RULES.funnel, cur, base, !!state[id]);
       decide(id, `funnel_${f}`, 'funnel', j.severity, () => ({
         platform: p, metric: 'funnel', form: f, step: j.key, value: j.cur, base: j.base, n: cur.players, base_n: base.players, unit: 'pp',

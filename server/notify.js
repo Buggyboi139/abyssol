@@ -5,6 +5,7 @@
 import config from '../config/games.json';
 import { vapidOf, sendPush } from './webpush.js';
 import { evaluate, transitions, worst } from './alerts.js';
+import { windowOf } from './diagnostics.js';
 
 export const KINDS = [
   ['players', 'New players', 'Someone opens a game for the first time (PostHog, within the hour).'],
@@ -14,8 +15,8 @@ export const KINDS = [
   ['sync', 'Sync problems', 'A source stops syncing, and when it works again.'],
   ['alerts', 'Regressions', 'Load time, graphics, the first minutes or the store gets worse than the two weeks before or the version before, and when it recovers.'],
 ];
-// The database keeps only the kinds its dashboard_push_subscribe lists. Until a migration adds 'alerts' there, no
-// device can hold it, and a device that asked for sync problems hears about regressions too.
+// The database keeps only the kinds its dashboard_push_subscribe lists. Until 20261209000200_alerts.sql adds 'alerts'
+// there, no device can hold it, and a device that asked for sync problems hears about regressions too.
 const STAND_IN = { alerts: 'sync' };
 // Where each game's firing regressions are kept between rounds (game_facts), so each is told once each way.
 export const ALERT_STATE = 'alerts.state';
@@ -146,7 +147,7 @@ export async function alertRounds(store, { games = config.games } = {}) {
     if (!live.length) continue;
     let snap, kept;
     try {
-      snap = await store.rpc('dashboard_diagnostics', { p_slug: g.slug, p_window: 14 }, { quiet: true });
+      snap = await store.rpc('dashboard_diagnostics', { p_slug: g.slug, p_window: windowOf(g) }, { quiet: true });
       kept = await store.rpc('dashboard_fact', { p_slug: g.slug, p_key: ALERT_STATE });
     } catch (e) { if (notMigrated(e)) return rounds; continue; }
     if (!snap?.sections || !Object.keys(snap.sections).length) continue;

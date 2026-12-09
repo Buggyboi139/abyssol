@@ -1,6 +1,8 @@
 // The central Supabase database, through its REST API. The service role key
 // stays on the server: only Pages Functions import this file.
+import config from '../config/games.json';
 import { ApiError } from './http.js';
+import { windowOf } from './diagnostics.js';
 
 export function db(env, fetchImpl = fetch) {
   const url = String(env?.SUPABASE_URL || '').replace(/\/+$/, ''), key = env?.SUPABASE_SERVICE_ROLE_KEY;
@@ -30,9 +32,9 @@ export function db(env, fetchImpl = fetch) {
 /**
  * A game's diagnostics snapshots (dashboard_diagnostics: this window's sections, and under `prev` the ones a window
  * before), or null when there are none to read: the migration isn't applied yet, or the call failed. A page never
- * fails for them; the panels draw their empty states.
+ * fails for them; the panels draw their empty states. The window is the one the sync writes (config/games.json).
  */
-export async function diagnosticsOf(store, slug, windowDays = 14) {
+export async function diagnosticsOf(store, slug, windowDays = windowOf((config.games || []).find((g) => g.slug === slug))) {
   try {
     const d = await store.rpc('dashboard_diagnostics', { p_slug: slug, p_window: windowDays }, { quiet: true });
     return d && typeof d === 'object' && !Array.isArray(d) ? d : null;

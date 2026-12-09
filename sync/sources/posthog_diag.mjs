@@ -5,11 +5,15 @@
 // from one row per player and one row per event, with the same rules for who is a player as the cohorts.
 //
 // Writes, once an hour at most:
-//   - fact posthog.diagnostics (v 1): for each of the dashboard's ranges, each live platform and `all`, this
-//     period and the one before (`ranges`), and for the alerts the last 24 hours against the 7 days before them
-//     and the newest version against the one before (`watch`). server/diagnostics.js and server/alerts.js read it.
 //   - rows for game_diagnostics (supabase/migrations/20261209000100_diagnostics.sql): the window_days readout,
-//     one row a section (load, gfx, funnel5, store), kept a day each, so a readout has history.
+//     one row a section (load, graphics, funnel, store), kept a day each, so a readout has history. These are
+//     what the dashboard reads: dashboard_diagnostics answers the newest row a section and the one a window
+//     before, and server/diagnostics.js (the panels) and server/alerts.js (the regressions) read that answer.
+//     The shape of each section's value is the contract test/diag-fixture.mjs writes out by hand.
+//   - fact posthog.diagnostics (v 1): the readout's clock (as_of, which holds the next run off for EVERY), who
+//     was left out, and for each of the dashboard's ranges, each live platform and `all`, this period and the
+//     one before (`ranges`), and the last 24 hours against the 7 days before them and the newest version against
+//     the one before (`watch`). Nothing on the dashboard reads `ranges` or `watch` yet.
 //
 // Three queries, each tagged with a comment the mock routes on: diag:players, diag:events (paged) and diag:lost.
 import { addDays, DAY, RANGES } from '../lib/util.mjs';
@@ -17,7 +21,8 @@ import { dayStart } from '../../server/zone.js';
 import { verdict, platformFrom, classOf, deviceOf, screenOf, quantile, secs, vcmp, ms, clean } from '../lib/players.mjs';
 
 export const VERSION = 1;
-export const SECTIONS = ['load', 'gfx', 'funnel5', 'store'];
+/** game_diagnostics sections, as dashboard_diagnostics answers them and server/diagnostics.js reads them. */
+export const SECTIONS = ['load', 'graphics', 'funnel', 'store'];
 /** The PostHog Query API's most rows an answer; the events query pages up to MAX_PAGES of them. */
 export const ROW_CAP = 50000, MAX_PAGES = 4;
 /** The readout runs once in this long at most (the quick group calls the PostHog source every 15 minutes). */
@@ -136,6 +141,9 @@ const tally = () => ({ events: 0, ids: new Set() });
 const add = (c, id, n = 1) => { c.events += n; c.ids.add(id); };
 const done = (c) => ({ events: c.events, players: c.ids.size });
 const stat = (xs) => (xs.length ? { n: xs.length, avg: secs(xs.reduce((a, b) => a + b, 0) / xs.length), p50: secs(quantile(xs, 0.5)), p90: secs(quantile(xs, 0.9)) } : { n: 0, avg: null, p50: null, p90: null });
+/** A loads row's figures: launches, the players they were, and the percentiles. */
+const loadStat = (xs, ids) => ({ n: xs.length, players: ids.size, p50: secs(quantile(xs, 0.5)), p75: secs(quantile(xs, 0.75)), p90: secs(quantile(xs, 0.9)) });
+const pairOf = (c) => ({ n: c.events, players: c.ids.size });
 const level = (x) => parseInt(x.parts[2], 10);
 const stepKey = (x) => (x.parts[0] === 'FTUE' && /^\d/.test(x.parts[1] || '') ? x.parts[1] : null);
 const top = (m, by, n = LIST) => [...m.values()].sort(by).slice(0, n);
@@ -144,7 +152,8 @@ export const classesOf = (platform, live) => (platform === 'ios' ? ['iphone', 'i
 
 /**
  * One period's numbers: events in [from, to), players on `platform` ('all' for every live one), and with `version`
- * only events sent from that version (the funnel: players who started on it). `detail` adds lists by version.
+ * only events sent from that version (the funnel: players who started on it). `detail` adds `parts`, the view's
+ * share of the game_diagnostics sections, by version too.
  */
 export function measure(S, { from, to, platform = 'all', version = null, now, cfg, live, detail = false }) {
   const inFirst = cfg.first_minutes * 60, classes = classesOf(platform, live);
@@ -158,6 +167,11 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
   const store = { attempts: 0, sheets: 0, bought: 0, cancels: 0, pending: 0, opens: 0, opens_short: 0, opens_browse: 0 };
   const errors = tally(), errorCodes = new Map(), notReady = tally(), notReadyCodes = new Map(), currency = new Map();
   const short = tally(), left = tally(); let thenTapped = 0, thenBought = 0;
+  // With `detail`, the snapshot's own figures beside the above (sectionsOf builds the sections from them).
+  const loadIds = { first: new Set(), repeat: new Set() }, noStart = tally(), deathsBy = new Map();
+  const lostKind = { play: tally(), background: tally(), loading: tally() }, lostBy = new Map();
+  const liteLevels = new Map(), devLevels = new Map(), errRows = new Map(), nrRows = new Map(), shortBy = [], shortFrom = {};
+  const bump = (m, k, f) => { if (!m.has(k)) m.set(k, f()); return m.get(k); };
 
   for (const p of S.who.values()) {
     if (platform !== 'all' && p.platform !== platform) continue;
@@ -173,21 +187,33 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
         launches++; launchers.add(p.id); lastLaunch = x;
         if (x.v == null) continue;
         if (x.v < 0 || x.v > LOAD_MAX) { outliers++; continue; }
-        loads[x.first ? 'first' : 'repeat'].push(x.v);
-        if (!byDevice.has(p.device)) byDevice.set(p.device, { device: p.device, class: p.cls, all: [], first: [], repeat: [] });
-        const d = byDevice.get(p.device); d.all.push(x.v); d[x.first ? 'first' : 'repeat'].push(x.v);
-        if (detail && x.ver) { if (!byVersion.has(x.ver)) byVersion.set(x.ver, { first: [], repeat: [] }); byVersion.get(x.ver)[x.first ? 'first' : 'repeat'].push(x.v); }
+        const kind = x.first ? 'first' : 'repeat';
+        loads[kind].push(x.v); loadIds[kind].add(p.id);
+        if (!byDevice.has(p.device)) byDevice.set(p.device, { device: p.device, class: p.cls, platform: p.platform, all: [], first: [], repeat: [], ids: new Set() });
+        const d = byDevice.get(p.device); d.all.push(x.v); d[kind].push(x.v); d.ids.add(p.id);
+        if (detail && x.ver) { const v = bump(byVersion, x.ver, () => ({ first: [], repeat: [], ids: { first: new Set(), repeat: new Set() } })); v[kind].push(x.v); v.ids[kind].add(p.id); }
       }
       else if (x.e === 'Load:Stopped') add(stopped, p.id);
-      else if (x.e === 'Load:NoRenderer') add(noRenderer, p.id);
-      else if (x.e === 'Load:Error') add(startErrors, p.id);
-      else if (a === 'Load' && b === 'ContextLost') { add(lost, p.id); lost[x.kind || 'play']++; }
-      else if (a === 'Session' && b === 'UncleanExit') add(c === 'Loading' ? startup : midplay, p.id);
+      else if (x.e === 'Load:NoRenderer') { add(noRenderer, p.id); add(noStart, p.id); }
+      else if (x.e === 'Load:Error') { add(startErrors, p.id); add(noStart, p.id); }
+      else if (a === 'Load' && b === 'ContextLost') {
+        const kind = x.kind || 'play';
+        add(lost, p.id); lost[kind]++; add(lostKind[kind], p.id);
+        if (x.ver) bump(lostBy, x.ver, () => ({ play: 0, background: 0, loading: 0 }))[kind]++;
+      }
+      else if (a === 'Session' && b === 'UncleanExit') {
+        add(c === 'Loading' ? startup : midplay, p.id);
+        if (c === 'Loading' && x.ver) deathsBy.set(x.ver, (deathsBy.get(x.ver) || 0) + 1);
+      }
       else if (a === 'Gfx' && b === 'Level' && Number.isFinite(level(x))) lvls.push(level(x));
       else if (a === 'Gfx' && b === 'Lite') { if (!firstLite) firstLite = x; maxLite = Math.max(maxLite, parseInt(c, 10) || 1); }
       else if (a === 'Gfx' && b === 'Drop') add(drops, p.id);
       else if (a === 'Help' && b === 'Stuck') { add(stuck, p.id); if (c) areas[c] = (areas[c] || 0) + 1; }
-      else if (a === 'Shop' && b === 'Open') { store.opens++; if (x.parts[3] === 'short') store.opens_short++; else if (x.parts[3] === 'browse') store.opens_browse++; }
+      else if (a === 'Shop' && b === 'Open') {
+        store.opens++;
+        if (x.parts[3] === 'short') { store.opens_short++; if (c) shortFrom[c] = (shortFrom[c] || 0) + 1; }
+        else if (x.parts[3] === 'browse') store.opens_browse++;
+      }
       else if (a === 'Store') {
         const step = STORE_STEP[b] || b;
         if (step === 'Tap') { store.attempts++; cur().taps++; if (firstShort && x.t >= firstShort) tapAfter = true; }
@@ -201,13 +227,17 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
           const code = x.reason || x.parts[3] || 'unknown';
           if (!errorCodes.has(code)) errorCodes.set(code, { code, ...tally() });
           add(errorCodes.get(code), p.id);
+          // Store:Error:<product> (Store:Fail on Chillwater Lake); its value is the seconds the purchase sheet was up.
+          const sku = c || '?', reason = x.reason || x.parts[3] || null, row = bump(errRows, `${p.platform}|${sku}|${reason}|${x.ver}`, () => ({ sku, reason, platform: p.platform, version: x.ver || null, ...tally(), secs: [] }));
+          add(row, p.id); if (x.v != null) row.secs.push(x.v);
         } else if (step === 'NotReady') {
           add(notReady, p.id);
           const code = x.parts[3] || 'unknown';
           notReadyCodes.set(code, (notReadyCodes.get(code) || 0) + 1);
+          add(bump(nrRows, `${c || '?'}|${code}`, () => ({ sku: c || '?', why: code, ...tally() })), p.id);
         }
       }
-      else if (cfg.shortage_event && x.e === cfg.shortage_event) { add(short, p.id); if (firstShort == null) firstShort = x.t; }
+      else if (cfg.shortage_event && x.e === cfg.shortage_event) { add(short, p.id); if (x.v != null) shortBy.push(x.v); if (firstShort == null) firstShort = x.t; }
       else if (x.e === 'Wardrobe:LeftUnbought') add(left, p.id);
     }
     if (tapAfter) thenTapped++;
@@ -216,15 +246,24 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
       lite.players++; lite.levels[maxLite] = (lite.levels[maxLite] || 0) + 1;
       if (firstLite.v === 0) lite.by_model++;
       else { lite.after_loss++; lite.sticky_of++; if (lastLaunch?.lite) lite.sticky++; }
+      // By Lite level: the launches after the one that went Lite, and how many of them were Lite too. Lite by model
+      // is Lite on every launch by design, so only a player who went Lite after a loss counts toward it sticking.
+      const L = bump(liteLevels, String(maxLite), () => ({ players: 0, by_model: 0, launches_after: 0, launches_lite: 0 }));
+      L.players++;
+      if (firstLite.v === 0) L.by_model++;
+      else for (const y of evs) if (y.e === 'Load:Ready' && y.t > firstLite.t + NEAR) { L.launches_after++; if (y.lite) L.launches_lite++; }
     }
+    const flagship = (cfg.flagships[p.platform] || []).some((re) => re.test(p.device));
     if (lvls.length) {
       const start = lvls[0], settled = lvls[lvls.length - 1];
+      const D = bump(devLevels, `${p.platform}|${p.device}`, () => ({ device: p.device, form: p.cls, platform: p.platform, players: 0, levels: {}, lite: 0, flagship }));
+      D.players++; D.levels[settled] = (D.levels[settled] || 0) + 1; if (firstLite) D.lite++;
       if (start - settled >= 2) {
         const k = `${p.device}|${start}|${settled}`;
         if (!tiers.has(k)) tiers.set(k, { device: p.device, class: p.cls, start, settled, players: 0 });
         tiers.get(k).players++;
       }
-      if ((cfg.flagships[p.platform] || []).some((re) => re.test(p.device))) {
+      if (flagship) {
         if (!flag.has(p.device)) flag.set(p.device, { device: p.device, platform: p.platform, players: 0, at_level_1: 0, lite_2: 0 });
         const f = flag.get(p.device); f.players++;
         if (settled === 1) { f.at_level_1++; if (maxLite >= 2) f.lite_2++; }
@@ -274,12 +313,73 @@ export function measure(S, { from, to, platform = 'all', version = null, now, cf
       shortage: cfg.shortage_event ? { event: cfg.shortage_event, ...done(short), then_tapped: thenTapped, then_bought: thenBought, left_unbought: done(left) } : null,
     },
   };
-  if (detail) {
-    const newest = (m) => [...m.keys()].sort((a, b) => vcmp(b, a)).slice(0, VERSIONS);
-    out.load.versions = newest(byVersion).map((v) => ({ version: v, first: stat(byVersion.get(v).first), repeat: stat(byVersion.get(v).repeat) }));
-    out.funnel5.versions = newest(fversions).map((v) => ({ version: v, ...steps(fversions.get(v)) }));
-  }
+  if (detail) out.parts = parts();
   return out;
+
+  // This view's share of the snapshot's sections, in the contract's own names (sectionsOf puts the views together).
+  function parts() {
+    const view = platform, vs = [...byVersion.keys()].sort((a, b) => vcmp(b, a)).slice(0, VERSIONS), kinds = ['first', 'repeat'];
+    const group = (form, ver, g) => ({ platform: view, form, version: ver, players: g.n, steps: steps(g).steps.map((s) => ({ key: s.key, in_first: s.players, ever: s.ever })) });
+    return {
+      loads: [
+        ...kinds.filter((k) => loads[k].length).map((k) => ({ platform: view, version: '*', kind: k, ...loadStat(loads[k], loadIds[k]) })),
+        ...vs.flatMap((v) => { const b = byVersion.get(v); return kinds.filter((k) => b[k].length).map((k) => ({ platform: view, version: v, kind: k, ...loadStat(b[k], b.ids[k]) })); }),
+      ],
+      slowest: [...byDevice.values()].filter((d) => d.all.length >= DEVICE_MIN)
+        .map((d) => ({ device: d.device, form: d.class, platform: d.platform, n: d.all.length, players: d.ids.size, p50: secs(quantile(d.all, 0.5)), p90: secs(quantile(d.all, 0.9)) }))
+        .sort((a, b) => b.p90 - a.p90 || b.n - a.n).slice(0, LIST),
+      outliers, stopped: pairOf(stopped), no_start: pairOf(noStart),
+      // By version: each of the newest versions launched, 0 where nothing happened, so a version compares with a count.
+      startup_deaths: { ...pairOf(startup), by_version: Object.fromEntries(vs.map((v) => [v, deathsBy.get(v) || 0])) },
+      context_lost: {
+        play: pairOf(lostKind.play), background: pairOf(lostKind.background), loading: pairOf(lostKind.loading),
+        by_version: Object.fromEntries(vs.map((v) => [v, lostBy.get(v) || { play: 0, background: 0, loading: 0 }])),
+      },
+      midplay_deaths: pairOf(midplay),
+      lite: Object.fromEntries([...liteLevels].sort(([a], [b]) => vcmp(a, b)).map(([lv, L]) => [lv, { ...L, sticky: L.launches_after ? Math.round((L.launches_lite / L.launches_after) * 1000) / 1000 : null }])),
+      levels: top(devLevels, (a, b) => b.players - a.players || a.device.localeCompare(b.device)),
+      flagships_low: out.gfx.flagships_low,
+      // The cohort: the view's own ('*'), and on a platform its forms and its newest versions.
+      groups: [
+        ...(funnel.all.n ? [group('*', '*', funnel.all)] : []),
+        ...(view === 'all' ? [] : classes.filter((c) => funnel[c].n).map((c) => group(c, '*', funnel[c]))),
+        ...(view === 'all' ? [] : [...fversions.keys()].sort((a, b) => vcmp(b, a)).slice(0, VERSIONS).filter((v) => fversions.get(v).n).map((v) => group('*', v, fversions.get(v)))),
+      ],
+      stuck: { n: stuck.events, players: stuck.ids.size, areas: out.funnel5.stuck.areas },
+      funnel: { open: store.opens, tap: store.attempts, sheet: store.sheets, bought: store.bought, cancel: store.cancels, pending: store.pending, error: errors.events, not_ready: notReady.events },
+      errors: [...errRows.values()].map((r) => ({ sku: r.sku, reason: r.reason, platform: r.platform, version: r.version, n: r.events, players: r.ids.size, sheet_secs_p50: secs(quantile(r.secs, 0.5)) }))
+        .sort((a, b) => b.n - a.n || a.sku.localeCompare(b.sku)).slice(0, LIST),
+      not_ready: top(nrRows, (a, b) => b.events - a.events || a.sku.localeCompare(b.sku)).map((r) => ({ sku: r.sku, why: r.why, n: r.events, players: r.ids.size })),
+      shortage: cfg.shortage_event ? {
+        event: cfg.shortage_event, n: short.events, players: short.ids.size, short_p50: quantile(shortBy, 0.5),
+        opens_short: store.opens_short, opens_browse: store.opens_browse, from: Object.fromEntries(Object.entries(shortFrom).sort((a, b) => b[1] - a[1]).slice(0, LIST)),
+        then_tapped: thenTapped, then_bought: thenBought, left_unbought: pairOf(left),
+      } : null,
+    };
+  }
+}
+
+/**
+ * The four game_diagnostics sections from the window's blocks (measure with `detail`, one a view): figures over
+ * both platforms come from `all`; rows that carry a platform (loads, groups, slowest devices, levels, flagships,
+ * store errors) come from each view, so each platform keeps its own top rows.
+ */
+export function sectionsOf(blocks, { platforms, head, cfg }) {
+  const A = blocks.all.parts, views = ['all', ...platforms], plats = platforms.filter((p) => blocks[p]);
+  const each = (k) => plats.flatMap((p) => blocks[p].parts[k]);
+  return {
+    load: {
+      ...head, loads: views.flatMap((p) => blocks[p].parts.loads),
+      slowest: each('slowest').sort((a, b) => b.p90 - a.p90 || b.n - a.n),
+      outliers: A.outliers, stopped: A.stopped, no_start: A.no_start, startup_deaths: A.startup_deaths,
+    },
+    graphics: {
+      ...head, context_lost: A.context_lost, midplay_deaths: A.midplay_deaths, lite: A.lite,
+      levels: each('levels').sort((a, b) => b.players - a.players), flagships_low: each('flagships_low'),
+    },
+    funnel: { ...head, first_secs: cfg.first_minutes * 60, first_event: cfg.first_event, groups: views.flatMap((p) => blocks[p].parts.groups), stuck: A.stuck },
+    store: { ...head, funnel: A.funnel, errors: each('errors').sort((a, b) => b.n - a.n), not_ready: A.not_ready, shortage: A.shortage },
+  };
 }
 
 /** The step the funnel's `done` counts: config's done_step, else the deepest step half the cohort reaches in time. */
@@ -335,7 +435,8 @@ export function build(raw, { rules, platforms, today, now, zone, cfg, truncated 
   const from = addDays(today, -(W - 1)), wStart = dayStart(from, zone);
   const blocks = Object.fromEntries(views.map((p) => [p, m({ from: wStart, platform: p, detail: true })]));
   const head = { as_of: asOf, zone, from, to: today, window_days: W, players: blocks.all.players, excluded: S.excluded, truncated };
-  const snapshots = SECTIONS.map((section) => ({ section, window_days: W, day: today, value: { ...head, platforms: Object.fromEntries(views.map((p) => [p, blocks[p][section]])) } }));
+  const values = sectionsOf(blocks, { platforms, head, cfg });
+  const snapshots = SECTIONS.map((section) => ({ section, window_days: W, day: today, value: values[section] }));
   const fact = {
     v: VERSION, as_of: asOf, zone, today, window_days: W, first_secs: cfg.first_minutes * 60, first_event: cfg.first_event,
     players: S.who.size, excluded: S.excluded, unlisted: [...S.unlisted].sort(), truncated, ...(notes.length ? { notes } : {}), ...(onSale ? { on_sale: onSale } : {}),

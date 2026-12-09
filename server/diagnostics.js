@@ -6,12 +6,16 @@
 //
 // dashboard_diagnostics(p_slug, p_window) answers:
 //   { slug, window_days, sections: { load|graphics|funnel|store: { day, at, value } }, prev: { <section>: { day, value } } }
+// Each section's value is what sync/sources/posthog_diag.mjs (sectionsOf) writes; test/diag-fixture.mjs spells it out.
 import { change } from './change.js';
 
 export const WINDOW_DAYS = 14;
+/** The snapshot window config/games.json sets for a game (posthog.diagnostics.window_days), as the sync clamps it. */
+export const windowOf = (game) => Math.min(90, Math.max(1, parseInt(game?.posthog?.diagnostics?.window_days, 10) || WINDOW_DAYS));
 export const PLATFORM_WORD = { all: 'All platforms', ios: 'iOS', android: 'Android' };
-export const FORMS = { iphone: 'iPhone', ipad: 'iPad', phone: 'Android phone', tablet: 'Android tablet' };
-const FORMS_OF = { ios: ['iphone', 'ipad'], android: ['phone', 'tablet'] };
+/** The forms the sync splits players by (sync/lib/players.mjs, classOf): Android is one. */
+export const FORMS = { iphone: 'iPhone', ipad: 'iPad', android: 'Android' };
+export const FORMS_OF = { ios: ['iphone', 'ipad'], android: ['android'] };
 const STORE_STEPS = [['open', 'Opened the store'], ['tap', 'Tapped a price'], ['sheet', 'Purchase sheet'], ['bought', 'Bought'], ['cancel', 'Cancelled'], ['pending', 'Pending'], ['error', 'Error'], ['not_ready', 'Store not ready']];
 // Below this many on either side, a figure's change against the window before is not shown.
 const DELTA_MIN = { loads: 10, launches: 100, taps: 10, players: 10 };
@@ -104,7 +108,7 @@ function loadView(cur, prev, platform, none) {
   return {
     first: withDelta(first, before.first), repeat: withDelta(repeat, before.repeat), launches: launchesOf(cur, platform),
     slowest, versions, outliers: count(cur.outliers), stopped: pair(cur.stopped), no_start: pair(cur.no_start),
-    startup_deaths: { ...deaths, rate, delta: change(rate, rateBefore, launches >= DELTA_MIN.launches && launchesBefore >= DELTA_MIN.launches, { pp: true, upGood: false }) },
+    startup_deaths: { ...deaths, rate, launches, delta: change(rate, rateBefore, launches >= DELTA_MIN.launches && launchesBefore >= DELTA_MIN.launches, { pp: true, upGood: false }) },
     // Stopped, didn't start and quit while loading are counted over both platforms.
     both_platforms: platform !== 'all',
   };
@@ -149,7 +153,8 @@ function funnelView(cur, prev, platform, live, none) {
   const plats = platform === 'all' ? live : [platform];
   const picks = platform === 'all'
     ? [['all', groupOf(cur, 'all'), groupOf(prev, 'all'), 'All players'], ...plats.flatMap((p) => FORMS_OF[p].map((f) => [f, groupOf(cur, p, f), groupOf(prev, p, f), FORMS[f]]))]
-    : [[platform, groupOf(cur, platform), groupOf(prev, platform), `All ${PLATFORM_WORD[platform]}`], ...FORMS_OF[platform].map((f) => [f, groupOf(cur, platform, f), groupOf(prev, platform, f), FORMS[f]])];
+    // A platform with one form (Android) has nothing to split: its own row is that form.
+    : [[platform, groupOf(cur, platform), groupOf(prev, platform), `All ${PLATFORM_WORD[platform]}`], ...(FORMS_OF[platform].length > 1 ? FORMS_OF[platform] : []).map((f) => [f, groupOf(cur, platform, f), groupOf(prev, platform, f), FORMS[f]])];
   const found = picks.filter(([, g]) => count(g?.players) > 0);
   const keys = [...new Set(found.flatMap(([, g]) => arr(g.steps).map((s) => String(s.key || '')).filter((k) => /^\d/.test(k))))].sort();
   if (!found.length || !keys.length) return { empty: none('No new players in the window') };

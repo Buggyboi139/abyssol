@@ -1,6 +1,7 @@
 // A diagnostics snapshot shaped the way dashboard_diagnostics answers it: game_diagnostics rows as the PostHog sync
-// writes them (sections load, graphics, funnel, store), this window under `sections` and the one a window before
-// under `prev`. Every figure is written out here so each test can state what it expects.
+// writes them (sync/sources/posthog_diag.mjs, sectionsOf: sections load, graphics, funnel, store), this window under
+// `sections` and the one a window before under `prev`. Every figure is written out here so each test can state what
+// it expects; test/diag-e2e.test.js checks that a real sync's rows have every key written here, and no others.
 import { addDays } from '../server/metrics.js';
 
 export const TO = '2026-12-08', PREV_TO = '2026-11-24';
@@ -21,7 +22,7 @@ export function load(to, { first = { n: 120, p90: 14 }, repeat = { n: 900, p90: 
   return {
     ...head(to), loads: rows,
     slowest: [
-      { device: 'SM-A125U', form: 'phone', platform: 'android', n: 14, players: 6, p50: 18, p90: 40 },
+      { device: 'SM-A125U', form: 'android', platform: 'android', n: 14, players: 6, p50: 18, p90: 40 },
       { device: '393x852_3', form: 'iphone', platform: 'ios', n: 30, players: 9, p50: 9, p90: 21 },
       { device: '810x1080_2', form: 'ipad', platform: 'ios', n: 8, players: 3, p50: 12, p90: 30 },
     ],
@@ -33,10 +34,10 @@ export function graphics(to, { play = 4, background = 9, loading = 2, by_version
   return {
     ...head(to),
     context_lost: { play: { n: play, players: play }, background: { n: background, players: 7 }, loading: { n: loading, players: loading }, by_version },
-    midplay_deaths: { n: 3, players: 3, by_version: {} },
+    midplay_deaths: { n: 3, players: 3 },
     levels: [
       { device: '430x932_3', form: 'iphone', platform: 'ios', players: 12, levels: { 1: 9, 4: 3 }, lite: 5, flagship: true },
-      { device: 'SM-A125U', form: 'phone', platform: 'android', players: 20, levels: { 1: 15, 2: 5 }, lite: 2, flagship: false },
+      { device: 'SM-A125U', form: 'android', platform: 'android', players: 20, levels: { 1: 15, 2: 5 }, lite: 2, flagship: false },
     ],
     flagships_low: [{ device: '430x932_3', platform: 'ios', players: 12, at_level_1: 9, lite_2: 5 }],
     lite: { 1: { players: 21, by_model: 13, launches_after: 40, launches_lite: 22, sticky: 0.55 }, 2: { players: 4, by_model: 0, launches_after: 6, launches_lite: 6, sticky: 1 } },
@@ -48,9 +49,9 @@ const KEYS = ['01_Loaded', '02_Swam', '03_Dressed', '04_Runway'];
 export const group = (platform, form, version, n, shares) => ({ platform, form, version, players: n, steps: shares.map((s, i) => ({ key: KEYS[i], in_first: Math.round(n * s), ever: Math.round(n * Math.min(1, s + 0.1)) })) });
 export const groups = (shares = [1, 0.8, 0.6, 0.4], { iphone = shares } = {}) => [
   group('all', '*', '*', 200, shares), group('ios', '*', '*', 120, shares), group('ios', 'iphone', '*', 90, iphone), group('ios', 'ipad', '*', 30, shares),
-  group('android', '*', '*', 80, shares), group('android', 'phone', '*', 80, shares),
+  group('android', '*', '*', 80, shares), group('android', 'android', '*', 80, shares),
 ];
-export const funnel = (to, list = groups()) => ({ ...head(to), first_event: 'FTUE:01_Loaded', first_secs: 300, groups: list, stuck: { n: 5, players: 4, areas: { Sea: 3, Reef: 2 }, by_version: {} } });
+export const funnel = (to, list = groups()) => ({ ...head(to), first_event: 'FTUE:01_Loaded', first_secs: 300, groups: list, stuck: { n: 5, players: 4, areas: { Sea: 3, Reef: 2 } } });
 
 export function store(to, { tap = 200, error = 4, errors, not_ready } = {}) {
   return {
@@ -60,7 +61,7 @@ export function store(to, { tap = 200, error = 4, errors, not_ready } = {}) {
       { sku: 'pearls.chest', reason: null, platform: 'android', version: '1.3.13', n: 1, players: 1, sheet_secs_p50: null },
     ],
     not_ready: not_ready ?? [{ sku: 'pearls.pouch', why: 'loading', n: 3, players: 2 }],
-    shortage: { event: 'Pearls:Short', n: 12, players: 8, short_p50: 40, opens_short: 9, opens_browse: 30, from: { wardrobe: 7, runway: 2 }, store_state: { open: 9 }, then_tapped: 5, then_bought: 2, left_unbought: { n: 4, players: 3 } },
+    shortage: { event: 'Pearls:Short', n: 12, players: 8, short_p50: 40, opens_short: 9, opens_browse: 30, from: { wardrobe: 7, runway: 2 }, then_tapped: 5, then_bought: 2, left_unbought: { n: 4, players: 3 } },
   };
 }
 

@@ -382,7 +382,7 @@ test('a throttled readout is not a success: a PostHog that refuses every query i
   const down = (f) => (url, opts) => (String(url).includes('posthog.com') ? new Response('{"detail":"bad key"}', { status: 401 }) : f(url, opts));
   const { runs } = await posthogSync({ now: now + 60000, wrap: down });
   expect(runs[0].status).toBe('error');
-  expect(runs[0].message).toMatch(/actives: HTTP 401/);
+  expect(runs[0].message).toMatch(/cohorts: HTTP 401/);
 });
 
 test('a readout whose history the database refused is read and written again on the next run, not held off for the hour', async () => {

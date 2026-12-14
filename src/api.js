@@ -24,7 +24,7 @@ export const api = {
   pushOn: (subscription, kinds, device) => request('/api/push', { method: 'POST', body: JSON.stringify({ subscription, kinds, device }) }),
   pushOff: (endpoint) => request('/api/push', { method: 'DELETE', body: JSON.stringify({ endpoint }) }),
   pushTest: (endpoint) => request('/api/push/test', { method: 'POST', body: JSON.stringify({ endpoint }) }),
-  game: (slug, range, platform) => request(`/api/game/${encodeURIComponent(slug)}?range=${encodeURIComponent(range)}&platform=${encodeURIComponent(platform)}`),
+  game: (slug, range, platform, version = '') => request(`/api/game/${encodeURIComponent(slug)}?range=${encodeURIComponent(range)}&platform=${encodeURIComponent(platform)}&version=${encodeURIComponent(version)}`),
 };
 
 const WORDS = {

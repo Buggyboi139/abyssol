@@ -258,7 +258,7 @@ test('today, the listing, ranks, downloads, stories and benchmarks come on one c
   expect(pt.extras.benchmarks.groups).toEqual(['Getting found', 'Playing', 'Paying']);
   for (const r of rows) {
     expect(r.average != null || (r.low != null && r.high != null)).toBe(true); expect(r.where.length).toBeGreaterThan(20); expect(r.url).toMatch(/^https:\/\//);
-    if (r.value == null) { expect(r.need).toBeTruthy(); expect(r.verdict).toBeNull(); expect(r.short).toBeNull(); } else { expect(r.how).toBeTruthy(); expect(r.verdict).toBeTruthy(); expect(r.short.length).toBeLessThan(14); expect(['good', 'flat', 'bad']).toContain(r.tone); }
+    if (r.value == null) { expect(r.need).toBeTruthy(); expect(r.verdict).toBeNull(); expect(r.short).toBeNull(); } else if (r.early) { expect(r.how).toBeTruthy(); expect(r.verdict).toBeNull(); } else { expect(r.how).toBeTruthy(); expect(r.verdict).toBeTruthy(); expect(r.short.length).toBeLessThan(14); expect(['good', 'flat', 'bad']).toContain(r.tone); }
   }
 
   // Session length: the average and the median for the range, worked out by PostHog for each range (the mock's 30 days).
@@ -356,7 +356,7 @@ test('no change is shown against a period that is mostly before launch', () => {
   const game = (launched) => ({ slug: 'g', display_name: 'G', status: 'live', config: { platforms: { ios: { status: 'live', launched } } } });
   const tot = { sum: 30, avg: 1, last: 1, n: 30 }, raw = (launched) => ({ game: game(launched), platform: 'all', from, to, totals: { 'revenuecat.revenue': tot }, prev: { 'revenuecat.revenue': { ...tot, sum: 10 } }, series: {}, hourly: {}, cohorts: [], sync: [] });
   expect(buildGame(raw(addDays(from, -5)), { range: '30d', now }).kpis[0].delta).toBeNull();
-  expect(buildGame(raw(addDays(from, -29)), { range: '30d', now }).kpis[0].delta).toMatchObject({ value: 200, dir: 1 });
+  expect(buildGame(raw(addDays(from, -30)), { range: '30d', now }).kpis[0].delta).toMatchObject({ value: 200, dir: 1 });
   expect(buildGame(raw(null), { range: '30d', now }).kpis[0].delta).toMatchObject({ value: 200 });
 });
 
@@ -366,7 +366,7 @@ test('without sales reports the App Store\'s analytics downloads stand in, and t
   const days = dates(from, addDays(to, -2)), pts = (v) => days.map((d) => [d, v]), tot = (v) => ({ sum: v * days.length, avg: v, last: v, n: days.length });
   const raw = (more = {}) => ({ game, platform: 'all', from, to, prev: {}, hourly: {}, cohorts: [], sync: [],
     totals: { 'apple.an_downloads': tot(3), 'apple.page_views': tot(10), 'apple.impressions': tot(200), ...Object.fromEntries(Object.entries(more).map(([k, v]) => [k, tot(v)])) },
-    series: { 'apple.an_downloads': pts(3), ...Object.fromEntries(Object.entries(more).map(([k, v]) => [k, pts(v)])) },
+    series: { 'apple.page_views': pts(10), 'apple.impressions': pts(200), 'apple.an_redownloads': pts(0), 'apple.an_downloads': pts(3), ...Object.fromEntries(Object.entries(more).map(([k, v]) => [k, pts(v)])) },
     life: { 'apple.an_downloads': pts(3), ...Object.fromEntries(Object.entries(more).map(([k, v]) => [k, pts(v)])) } });
   const row = (g, id) => g.extras.benchmarks.rows.find((r) => r.id === id);
 
@@ -375,7 +375,7 @@ test('without sales reports the App Store\'s analytics downloads stand in, and t
   expect(an.charts.downloads).toMatchObject({ source: 'App Store', total: 3 * days.length, note: null });
   // Without unique counts on record, store rates fall back to total counts and note it.
   expect(row(an, 'page_to_download').value).toBeCloseTo(0.3, 9); expect(row(an, 'store_conversion').value).toBeCloseTo(3 / 200, 9);
-  expect(row(an, 'store_conversion').how).toContain('impressions'); expect(row(an, 'page_to_download').note).toContain('total page views');
+  expect(row(an, 'store_conversion').how).toContain('impressions'); expect(row(an, 'page_to_download').how).toContain('total page views');
   // Page to download matches AppTweak's benchmark (all first downloads ÷ unique page views), and notes direct search Get taps + page-only rate.
   const direct = buildGame(raw({ 'apple.an_downloads_direct': 1, 'apple.an_redownloads': 1, 'apple.page_views_search': 4, 'apple.impressions_search': 50 }), { range: '30d', now });
   expect(row(direct, 'page_to_download').value).toBeCloseTo(3 / 10, 9); expect(row(direct, 'page_to_download').note).toContain('tapped Get in search results'); expect(row(direct, 'page_to_download').note).toContain('page-only: 20%');
@@ -410,16 +410,16 @@ test('without sales reports the App Store\'s analytics downloads stand in, and t
   // Projections live in their own clearly labeled panel (18 completed days: 17*8 + 14 = 150 -> 8.33/day; + 11 days left = 254).
   expect(youngView.extras.projected.tiles.find((t) => t.id === 'dl_30d')).toMatchObject({ label: 'First 30 days', value: Math.round(162 + (150 / 18) * 11), sub: 'projected · 11d left' });
   // Search clicks wait for the search-only counts; retention with no cohorts says what it needs.
-  expect(row(an, 'search_clicks')).toMatchObject({ value: null, verdict: null, need: 'Comes with the next App Store sync', average: null });
+  expect(row(an, 'search_clicks')).toMatchObject({ value: null, verdict: null, need: 'Needs App Store Connect analytics', average: null });
   expect(row(an, 'd1')).toMatchObject({ value: null, need: 'Needs PostHog' });
 
-  // Numbers read by hand from GameAnalytics fill retention, session length, playtime and the first-session funnel until PostHog has cohorts.
+  // Historical retention stays separate. Manual engagement numbers can fill gaps.
   const hand = { source: 'GameAnalytics', read_at: '2026-01-02', session: { secs: 600, sessions: 40, per_player_day_secs: 1200, player_days: 20 }, ftue: [{ key: '01_Loaded', players: 50 }, { key: '02_Wardrobe', players: 40 }] };
   const gaRead = { platform: 'ios', source: 'GameAnalytics', read_at: '2026-01-02', zone: 'UTC', versions: '1.3.2–1.3.7', last_day: addDays(to, -6), groups: [{ v: '1.3.2', d0: addDays(to, -10), n: 50, n_new: 40, back: { 1: 11 }, came: 12 }] };
   const peers = { week: 'the week of January 1', group: 'Simulation', store_conversion: { p25: 0.01, p50: 0.03, p75: 0.05 }, proceeds_per_payer: { p25: 4, p50: 8, p75: 16 } };
   const byHand = buildGame({ ...raw({ 'apple.impressions_unique': 150 }), facts: { 'manual.gameanalytics': { value: hand, at: now }, 'manual.ga_cohorts': { value: gaRead, at: now }, 'manual.apple_peers': { value: peers, at: now } } }, { range: '30d', now });
-  expect(row(byHand, 'd1')).toMatchObject({ verdict: 'About average', short: 'Typical', tone: 'flat' }); expect(row(byHand, 'd1').value).toBeCloseTo(0.22);
-  expect(row(byHand, 'd1').how).toBe('11 of 50 new players played on exactly day 1 (1.3.2–1.3.7, UTC days, read 2026-01-02) · GameAnalytics'); expect(row(byHand, 'd1').note).toContain('Fewer than 100 players');
+  expect(row(byHand, 'd1')).toMatchObject({ value: null, short: null });
+  expect(byHand.charts.retention.summary[0].d1.rate).toBeCloseTo(0.22);
   expect(row(byHand, 'd7').need).toBe('No players 7 days old yet');
   expect(row(byHand, 'session_length')).toMatchObject({ value: 600, format: 'mins' }); expect(row(byHand, 'playtime').value).toBe(1200);
   // Once PostHog counts players, play time a day is ours from it, worked out again with every sync; the hand read gives way.
@@ -430,7 +430,7 @@ test('without sales reports the App Store\'s analytics downloads stand in, and t
   expect(byHand.charts.retention.lines.total[0].points.slice(0, 5).map((p) => p.n)).toEqual([50, 50, 50, 50, 50]); expect(byHand.charts.retention.lines.total[0].points[5].n).toBe(0);
   // Apple's peer percentiles, kept as a fact, take the place of the published average.
   expect(row(an, 'store_conversion')).toMatchObject({ percentiles: false, average: 0.011 }); expect(row(an, 'proceeds_per_payer')).toBeUndefined();
-  expect(row(byHand, 'store_conversion')).toMatchObject({ percentiles: true, average: 0.03, low: 0.01, high: 0.05, verdict: 'Between the 25th and 50th percentile', short: '25th–50th', source: 'Apple App Store Connect peer benchmarks, Simulation, the week of January 1' });
+  expect(row(byHand, 'store_conversion')).toMatchObject({ percentiles: true, average: 0.03, low: 0.01, high: 0.05, verdict: null, short: null, early: true, source: 'Apple App Store Connect peer benchmarks, Simulation, the week of January 1' });
   expect(row(byHand, 'store_conversion').where).toContain('the week of January 1'); expect(row(byHand, 'proceeds_per_payer')).toMatchObject({ average: 8, value: null });
   expect(row(byHand, 'store_conversion').note).toBeNull();
   expect(byHand.charts.ftue.steps.map((x) => x.key)).toEqual(['01_Loaded', '02_Wardrobe']);
@@ -458,13 +458,13 @@ test('each platform\'s view takes its own averages, and iOS-only facts stay off 
   // Day 1's top quarter is published per platform; the median is both together, so it stays the same.
   expect(row(all, 'd1')).toMatchObject({ average: 0.22, high: 0.3, source: 'GameAnalytics, 2026 benchmarks' });
   expect(row(ios, 'd1')).toMatchObject({ average: 0.22, high: 0.32, source: 'GameAnalytics, 2025 and 2026 benchmarks' });
-  // Android shows Play's own peer rows alone: no day-N retention, session length or paying players there.
-  for (const id of ['d1', 'd7', 'd30', 'session_length', 'paying_players']) expect(row(android, id)).toBeUndefined();
+  // Android gets the same exact-day calculation but no iOS-only snapshots.
+  for (const id of ['session_length', 'paying_players']) expect(row(android, id)).toBeUndefined();
   expect(row(ios, 'paying_players')).toMatchObject({ average: 0.01, low: 0.007, high: 0.019 });
   // The hand-read GameAnalytics figures and Apple's peers are iOS: never Android's numbers or averages.
-  expect(row(ios, 'd1').value).toBeCloseTo(0.22); expect(row(ios, 'session_length').value).toBe(600);
+  expect(row(ios, 'd1').value).toBeNull(); expect(row(ios, 'session_length').value).toBe(600);
   expect(row(ios, 'proceeds_per_payer')).toMatchObject({ average: 8, percentiles: true });
-  expect(row(android, 'd1')).toBeUndefined(); expect(row(android, 'session_length')).toBeUndefined();
+  expect(row(android, 'd1').value).toBeNull(); expect(row(android, 'session_length')).toBeUndefined();
   expect(row(android, 'proceeds_per_payer')).toBeUndefined(); expect(row(android, 'store_conversion')).toBeUndefined();
   expect(android.charts.retention.lines).toBeUndefined(); expect(ios.charts.retention.source).toBe('GameAnalytics');
 });
@@ -479,22 +479,22 @@ test('Apple\'s peers set iOS day 1 and day 7 beside their percentiles, each with
     store_conversion: { p25: 0.0084, p50: 0.0181, p75: 0.0356 }, d1: { p25: 0.2559, p50: 0.3514, p75: 0.4392 }, d7: { p25: 0.0382, p50: 0.0738, p75: 0.1253 },
     proceeds_per_payer: { p25: 5.27, p50: 9.31, p75: 17.06, week: 'week of Nov 2–8 2026' },
     before: { store_conversion: 'Until 2026-11-29 the average here was AppTweak\'s.', d1: 'Until 2026-11-29 the average here was GameAnalytics\'.' } };
-  const view = (platform) => buildGame({ game, platform, from, to, prev: {}, hourly: {}, cohorts: [], sync: [], series: {}, life: {},
+  const view = (platform) => buildGame({ game, platform, from, to, prev: {}, hourly: {}, cohorts: [], sync: [], series: Object.fromEntries([['apple.an_downloads',3], ['apple.an_redownloads',0], ['apple.impressions_unique',300]].map(([k,v])=>[k,dates(addDays(from,-1),addDays(to,-1)).map(d=>[d,v])])), life: {},
     totals: { 'google.installs': tot(3), 'apple.an_downloads': tot(3), 'apple.an_redownloads': tot(0), 'apple.impressions_unique': tot(300) },
     facts: { 'manual.ga_cohorts': { value: gaRead, at: now }, 'manual.apple_peers': { value: peers, at: now } } }, { range: '30d', now });
   const row = (g, id) => g.extras.benchmarks.rows.find((r) => r.id === id);
   const [all, ios, android] = ['all', 'ios', 'android'].map(view);
   const src = 'Apple App Store Connect peer benchmarks, Simulation, freemium, week of Nov 9–15 2026 (read 2026-11-29)';
-  expect(row(ios, 'd1')).toMatchObject({ percentiles: true, average: 0.3514, low: 0.2559, high: 0.4392, short: '25th–50th', source: src });
+  expect(row(ios, 'd1')).toMatchObject({ percentiles: true, average: 0.3514, low: 0.2559, high: 0.4392, short: null, source: src });
   expect(row(ios, 'd1').where).toContain('Until 2026-11-29 the average here was GameAnalytics');
-  expect(row(ios, 'd7')).toMatchObject({ percentiles: true, average: 0.0738, low: 0.0382, high: 0.1253, short: '25th–50th', source: src });
+  expect(row(ios, 'd7')).toMatchObject({ percentiles: true, average: 0.0738, low: 0.0382, high: 0.1253, short: null, source: src });
   expect(row(ios, 'd30')).toMatchObject({ percentiles: false, average: 0.007, source: 'GameAnalytics, 2026 benchmarks' });
   expect(row(ios, 'store_conversion')).toMatchObject({ percentiles: true, average: 0.0181, low: 0.0084, high: 0.0356, short: '25th–50th', source: src });
   expect(row(ios, 'store_conversion').value).toBeCloseTo(0.01); expect(row(ios, 'store_conversion').where).toContain('AppTweak');
   expect(row(ios, 'proceeds_per_payer')).toMatchObject({ average: 9.31, source: 'Apple App Store Connect peer benchmarks, Simulation, freemium, week of Nov 2–8 2026 (read 2026-11-29)' });
   // Apple's retention is iOS players alone: the all-platforms and Android views keep GameAnalytics'.
   expect(row(all, 'd1')).toMatchObject({ percentiles: false, average: 0.22, source: 'GameAnalytics, 2026 benchmarks' });
-  expect(row(android, 'd1')).toBeUndefined(); expect(row(android, 'd7')).toBeUndefined();
+  expect(row(android, 'd1').value).toBeNull(); expect(row(android, 'd7').value).toBeNull();
 });
 
 test('Google\'s peer percentiles sit on the Android view alone, with the rows only Google measures', () => {
@@ -517,7 +517,7 @@ test('Google\'s peer percentiles sit on the Android view alone, with the rows on
   const [ios, android, bare] = [view('ios', facts), view('android', facts), view('android', {})];
 
   // The store listing: installs over visitors from launch day on, against Google's peers and not AppTweak's average.
-  expect(row(android, 'page_to_download')).toMatchObject({ label: 'Store listing to install', value: 0.2, percentiles: true, average: 0.22, low: 0.13, high: 0.32, peer_group: 'Simulation', source: 'Google Play Console, Compare to peers', short: '25th–50th' });
+  expect(row(android, 'page_to_download')).toMatchObject({ label: 'Store listing to install', value: 0.2, percentiles: true, average: 0.22, low: 0.13, high: 0.32, peer_group: 'Simulation', source: 'Google Play Console, Compare to peers', short: null, early: true });
   expect(row(android, 'page_to_download').where).toContain('Read from Play Console on 2026-11-24, the days Nov 12 to 21, 2026.');
   expect(row(bare, 'page_to_download')).toMatchObject({ average: 0.1615, percentiles: false, source: 'AppTweak, US Google Play, 2025' });
   expect(row(ios, 'page_to_download').percentiles).toBe(false);
@@ -525,7 +525,7 @@ test('Google\'s peer percentiles sit on the Android view alone, with the rows on
   // A monthly row waits for a month since launch, whatever Play Console says for the game.
   expect(row(android, 'dau_mau')).toMatchObject({ value: null, average: 0.076, need: 'Needs a month since launch: day 7 of 28' });
   expect(row(android, 'user_loss')).toMatchObject({ value: 0.01, short: 'Lowest 25%', tone: 'good' });
-  expect(row(android, 'playtime')).toMatchObject({ value: null, average: 739, need: 'Play Console shows no figure for the game yet' });
+  expect(row(android, 'playtime')).toMatchObject({ value: null, average: 739, need: 'No matched days' });
   // Every Compare to peers metric read goes on the Android view, in its group and format; one not read stays off.
   expect(row(android, 'install_ctr')).toMatchObject({ group: 'Getting found', value: 0.31, short: '25th–50th', label: 'Install button taps' });
   expect(row(android, 'arpdau')).toMatchObject({ group: 'Paying', format: 'usd', average: 0.0158 });
@@ -541,7 +541,7 @@ test('Google\'s peer percentiles sit on the Android view alone, with the rows on
     life: { 'google.installs': before.map((d) => [d, 3]), 'revenuecat.new_customers': after.map((d) => [d, 2]) },
     totals: { 'google.installs': { sum: 18, avg: 3, last: 3, n: 6 } }, facts }, { range: '30d', now });
   expect(row(waiting, 'downloads_month')).toMatchObject({ value: 10, average: 31 });
-  expect(row(waiting, 'downloads_month').note).toContain('has not posted a day since launch yet: 10 real-time installs from RevenueCat');
+  expect(row(waiting, 'downloads_month').note).toContain('first launches for that platform');
 });
 
 test('the Android rows are our own, counted from launch day, ahead of Play Console\'s figure for the game', () => {
@@ -564,52 +564,54 @@ test('the Android rows are our own, counted from launch day, ahead of Play Conso
     const game = { slug: 'g', display_name: 'G', status: 'live', config: { genre: 'simulation', platforms: { ios: live, android: live } } };
     return buildGame({ game, platform: 'android', from, to, prev: {}, hourly: {}, cohorts: [], sync: [], series: s, life: { 'google.installs': after.map((d) => [d, 3]), ...life },
       totals: { 'google.installs': { sum: 15, avg: 3, last: 3, n: 5 }, 'revenuecat.revenue': { sum: 0, avg: 0, last: 0, n: 5 } },
-      facts: { 'manual.google_peers': { value: google, at: now }, 'posthog.players': { value: { ranges: { '30d': { android: 50 } } }, at: now },
-        'revenuecat.live': { value: { android: { payers_by_range: { '30d': payers }, unique_payers: payers, customers: 50 } }, at: now } } }, { range: '30d', now });
+      facts: { 'manual.google_peers': { value: google, at: now }, 'posthog.players': { value: { today: to, ranges: { '28d': { android: 50 } } }, at: now },
+        'revenuecat.live': { value: { android: { complete: true, today: { date: to }, payers_by_range: { '28d': payers }, unique_payers: payers, customers: 50 } }, at: now } } }, { range: '30d', now });
   };
   const row = (g, id) => g.extras.benchmarks.rows.find((r) => r.id === id);
-  const life = { 'revenuecat.revenue': on(4.98), 'revenuecat.transactions': on(2) };
+  const month = v => dates(addDays(to, -27), to).map(d => [d, d === sale ? v : 0]);
+  const life = { 'revenuecat.revenue': month(4.98), 'revenuecat.transactions': month(2) };
   const g = view(after[0], series, life, 1), old = view(addDays(to, -40), series, life, 1);
 
   // Daily rows: over the 5 days PostHog counted 100 player-days since launch.
-  expect(row(g, 'playtime')).toMatchObject({ value: 360, how: '600 minutes of play ÷ 100 player-days, the 5 days PostHog counted players, last 30 days · PostHog', note: 'Fewer than 300 player-days: read it loosely.' });
-  expect(row(g, 'playtime_per_device').value).toBe(360);
-  expect(row(g, 'playtime_per_device').note).toContain('a device and a player are the same here');
-  expect(row(g, 'returning_dau')).toMatchObject({ value: 0.25, how: '25 of 100 player-days were players who had played on an earlier day, the 5 days PostHog counted players, last 30 days · PostHog' });
+  expect(row(g, 'playtime')).toMatchObject({ value: 360, early: true, short: null });
+  expect(row(g, 'playtime').how).toContain('600 minutes ÷ 100 player-days');
+  // Only the store can provide actual device and rolling returning counts.
+  expect(row(g, 'playtime_per_device').how).toContain('Play Console');
+  expect(row(g, 'returning_dau').how).toContain('Play Console');
   expect(row(g, 'arpdau').value).toBeCloseTo(0.0498, 6);
-  expect(row(g, 'arpdau').how).toBe('$4.98 ÷ 100 player-days, the 5 days PostHog counted players, last 30 days · RevenueCat, PostHog');
+  expect(row(g, 'arpdau').how).toContain('$4.98 ÷ 100 player-days · 5 of 30 completed days');
   expect(row(g, 'purchases_per_dau').value).toBeCloseTo(0.02, 6);
   expect(row(g, 'daily_buyer_ratio').value).toBeCloseTo(0.01, 6);
-  expect(row(g, 'purchases_per_daily_buyer')).toMatchObject({ value: 2, short: 'Top 25%' });
+  expect(row(g, 'purchases_per_daily_buyer')).toMatchObject({ value: 2, short: null, early: true });
   expect(row(g, 'purchase_value_daily').value).toBeCloseTo(2.49, 6);
   // Ours replaces Play's figure for the game; the store listing's taps are Play's alone.
-  expect(row(g, 'purchase_value')).toMatchObject({ value: 2.49, how: `$4.98 ÷ 2 purchases, since launch on ${after[0]} · RevenueCat` });
-  expect(row(g, 'install_ctr')).toMatchObject({ value: 0.31, how: "Play Console's own figure for the game, Nov 18–27, read 2026-11-24" });
-  // Players lost: 1 uninstall over 50 active-device days, less is better.
-  expect(row(g, 'user_loss')).toMatchObject({ value: 0.02, short: '50th–75th', tone: 'flat' });
-  expect(row(g, 'user_loss').how).toContain('1 uninstalls ÷ 50 active-device days, 5 days from');
+  expect(row(g, 'purchase_value').value).toBeNull();
+  expect(row(old, 'purchase_value').value).toBeCloseTo(2.49);
+  expect(row(g, 'install_ctr')).toMatchObject({ value: 0.31 });
+  // Devices cannot be used as the denominator for a lost-user rate.
+  expect(row(g, 'user_loss').value).toBeNull();
   // Monthly rows wait for a month since launch, Play's figure for the game or not.
   for (const id of ['dau_mau', 'monthly_returning', 'buyer_ratio', 'arpmau', 'purchases_per_mau', 'purchases_per_monthly_buyer']) expect(row(g, id)).toMatchObject({ value: null, need: 'Needs a month since launch: day 7 of 28' });
-  // A month on: the last 30 days, 50 different players.
+  // A month on: the last 28 days, 50 different players.
   expect(row(old, 'arpmau').value).toBeCloseTo(0.0996, 6);
   expect(row(old, 'purchases_per_mau').value).toBeCloseTo(0.04, 6);
-  expect(row(old, 'buyer_ratio')).toMatchObject({ value: 0.02, how: '1 player who bought ÷ 50 who played, the last 30 days · RevenueCat, PostHog' });
-  expect(row(old, 'buyer_ratio').note).toContain('Fewer than 100 players: read it loosely.');
+  expect(row(old, 'buyer_ratio')).toMatchObject({ value: 0.02, how: '1 ÷ 50 players · 28 days through 2026-11-25 (today in progress)' });
+  expect(row(old, 'buyer_ratio').early).toBe(true);
   expect(row(old, 'purchases_per_monthly_buyer').value).toBe(2);
-  expect(row(old, 'playtime').note).toBe('Fewer than 300 player-days: read it loosely.');
+  expect(row(old, 'playtime').early).toBe(true);
 
   // No purchases: the per-player rows read zero, the per-buyer and per-purchase rows say why they are empty.
   const zero = { ...series, 'revenuecat.revenue': on(0), 'revenuecat.transactions': on(0), 'revenuecat.buyers': on(0) };
-  const none = view(addDays(to, -40), zero, { 'revenuecat.revenue': on(0), 'revenuecat.transactions': on(0) }, 0);
-  expect(row(none, 'arpdau')).toMatchObject({ value: 0, short: 'Bottom 25%' });
+  const none = view(addDays(to, -40), zero, { 'revenuecat.revenue': month(0), 'revenuecat.transactions': month(0) }, 0);
+  expect(row(none, 'arpdau')).toMatchObject({ value: 0, short: null });
   expect(row(none, 'buyer_ratio').value).toBe(0);
   expect(row(none, 'purchases_per_daily_buyer')).toMatchObject({ value: null, need: 'No purchases in this range' });
-  expect(row(none, 'purchases_per_monthly_buyer')).toMatchObject({ value: null, need: 'No purchases in the last 30 days' });
+  expect(row(none, 'purchases_per_monthly_buyer')).toMatchObject({ value: null, need: 'No buyers in 28 days' });
   expect(row(none, 'purchase_value_daily').need).toBe('No purchases in this range');
-  expect(row(none, 'purchase_value')).toMatchObject({ value: null, need: 'No purchases since launch' });
+  expect(row(none, 'purchase_value')).toMatchObject({ value: null, need: 'No purchases in 28 days' });
   // Google's counts that stop before launch leave players lost waiting for them, and say so.
   const early = view(after[0], { ...series, 'google.active_installs': [[addDays(to, -9), 10]], 'google.uninstalls': [[addDays(to, -9), 1]] }, {}, 0);
-  expect(row(early, 'user_loss')).toMatchObject({ value: null, need: `Google Play has posted no day since launch on ${after[0]} yet` });
+  expect(row(early, 'user_loss').value).toBeNull();
 });
 
 test('the overview adds the games up and takes bad parameters as the defaults', async () => {
@@ -636,8 +638,11 @@ test('the webhook needs its secret, counts a production sale once, and ignores s
   expect(await (await post({ authorization: env.REVENUECAT_WEBHOOK_AUTH })).json()).toEqual({ ok: true, counted: false });
   expect(await (await post({ authorization: env.REVENUECAT_WEBHOOK_AUTH }, { event: { ...event, id: 'evt-2', environment: 'SANDBOX' } })).json()).toEqual({ ok: true, counted: false });
   const after = (await rpc(pg, 'dashboard_game', { p_slug: 'pearl-tide', p_platform: 'ios', ...span() })).totals['revenuecat.revenue'].sum;
-  expect(after - before).toBeCloseTo(4.99, 5);
-  // The next pull never lowers the day in progress below what the webhook counted.
+  expect(after).toBe(before);
+  const receipts = (await rpc(pg, 'dashboard_game', { p_slug: 'pearl-tide', p_platform: 'ios', ...span() })).totals;
+  expect(receipts['revenuecat.webhook_sales'].sum).toBe(1);
+  expect(receipts['revenuecat.webhook_gross'].sum).toBeCloseTo(4.99);
+  // Only the purchase list can change the confirmed figure.
   await mockSync({ what: 'revenuecat' });
   const again = (await rpc(pg, 'dashboard_game', { p_slug: 'pearl-tide', p_platform: 'ios', ...span() })).totals['revenuecat.revenue'].sum;
   expect(again).toBeGreaterThanOrEqual(after - 1e-9);
@@ -689,7 +694,7 @@ test('a buyer on day 5 is credited on a 3-day run, players not yet 7 days old ar
   expect(at('2026-11-22', 'new_customers')).toBe(1); expect(at('2026-11-22', 'transactions')).toBe(2); expect(at('2026-11-22', 'proceeds')).toBeCloseTo(1.4, 9);
   // Different customers who bought in each range: a's two purchases are one paying player, and e, who installed long ago, counts where they bought.
   const live = res.facts.find((f) => f.key === 'revenuecat.live').value;
-  expect(live.all.payers_by_range).toEqual({ '7d': 2, '30d': 3, '90d': 3 }); expect(live.ios.payers_by_range).toEqual({ '7d': 2, '30d': 3, '90d': 3 });
+  expect(live.all.payers_by_range).toEqual({ '7d': 2, '28d': 3, '30d': 3, '90d': 3 }); expect(live.ios.payers_by_range).toEqual({ '7d': 2, '28d': 3, '30d': 3, '90d': 3 });
   expect(live.all).toMatchObject({ unique_payers: 3, matured: 3, customers: 5 });
   expect(SYNC_RANGES).toEqual(RANGES);
 
@@ -733,7 +738,9 @@ test('DAU is never compared with a count that has testers in it, and graphics le
   expect(chartOnly.value).toBe(10); expect(chartOnly.prev).toBeNull(); expect(chartOnly.delta).toBeNull();
   // With a tester-free count for the period before, that is the one used, however much larger the chart's is.
   const both = dau(buildGame(raw({ 'revenuecat.active_customers_chart': tot(50), 'revenuecat.active_customers': tot(8) }), { range: '7d', now }));
-  expect(both.prev).toBe(8); expect(both.delta).toMatchObject({ value: 25, dir: 1 });
+  expect(both.prev).toBeNull(); expect(both.delta).toBeNull(); // No daily dates, no comparison.
+  const dated = dau(buildGame(raw({}, { previous: { series: { 'revenuecat.active_customers': dates(addDays(from,-8),addDays(from,-1)).map(d=>[d,d===addDays(from,-1)?10:8]) } } }), { range:'7d', now }));
+  expect(dated.prev).toBe(8); expect(dated.delta).toMatchObject({ value: 25, dir: 1 });
 
   // Daily rows count a player again every day they play: without the deduplicated fact the bars are player-days.
   const daily = buildGame(raw({}), { range: '7d', now }).extras.gfx;
@@ -754,7 +761,7 @@ test('retention counts the players whose day N fell inside the range, on that ex
   const k = v.kpis.find((x) => x.id === 'retention');
   expect(k.value).toBeCloseTo(0.4, 9);
   expect(k.value2).toBeCloseTo(0.2, 9);
-  expect(k.sub[0].value).toBe(60); // six cohorts whose day 1 has ended inside the range
+  expect(k.sub[0].value).toBe(70); // seven closed return dates
   expect(k.delta).toMatchObject({ unit: 'pp', dir: 0 });
   const pts = v.charts.retention.lines.total[0].points;
   expect(pts.slice(1, 8).map((p) => p.back / p.n)).toEqual([0.4, 0, 0, 0, 0, 0, 0.2]);

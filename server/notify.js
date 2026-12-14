@@ -299,8 +299,17 @@ async function standingIn(store, list) {
  * Asks the database what changed and tells every device that wants to hear it. After a sync (no `sale`), the
  * regressions too, on their own: a failure there never loses the other messages. The webhook's sale never runs them.
  */
-export async function notifyChanges(env, store, { fetchImpl = fetch, sale, games } = {}) {
+export async function notifyChanges(env, store, { fetchImpl = fetch, sale, games, receipts = [] } = {}) {
   const changes = await store.rpc('dashboard_push_changes', {});
+  // Claim each newly reconciled store transaction on the same unique key
+  // used by the webhook. An earlier notification must not fire again.
+  for (const r of receipts) {
+    const fresh = await store.rpc('dashboard_record_sale', { p_event_id:r.id, p_game:r.game, p_platform:r.platform, p_at:r.at, p_metrics:{} });
+    if (fresh) continue;
+    for (const row of changes || []) if (row.kind === 'sales' && row.game_slug === r.game && row.platform === r.platform) {
+      row.delta = Math.max(0, row.delta - (row.metric === 'transactions' ? r.n : r.amount));
+    }
+  }
   const result = await deliver(env, store, messages(changes, { sale }), { fetchImpl });
   if (sale) return result;
   try {

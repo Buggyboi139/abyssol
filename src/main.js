@@ -2,17 +2,19 @@
 // range and platform filter, KPI cards, charts, and sync badges. Everything it
 // shows comes from /api; nothing secret is in this file or reaches it.
 import './style.css';
+import { mobile } from './mobile.js';
+let dashboard;
 import { api, Unauthorized, explain } from './api.js';
 import { fmt, day, moment, time, ago, deltaText, clockIn, dateOf } from './format.js';
 import { startWorker, openNotifications } from './push.js';
 import { cell, table as mdTable, about as mdAbout, emptyLine, blocks, pageMarkdown, copyText, digestMd } from './markdown.js';
 import { alertsPanel, overviewAlertsPanel, diagnosticsGrid, showDiagnostics } from './diagnostics.js';
-import { destroyCharts, dayBars, stackedDayBars, dayLines, retentionLines, dropChart, COHORT, sideBars, hourLines, growthLine, rankScatter, sparkline, colorOf, SERIES } from './charts.js';
+import { destroyCharts, dayBars, stackedDayBars, dayLines, sideBars, hourLines, growthLine, rankScatter, sparkline, colorOf, SERIES } from './charts.js';
 
 const RANGES = [['7d', '7D'], ['30d', '30D'], ['90d', '90D']];
 const PLATFORMS = [['all', 'All'], ['ios', 'iOS'], ['android', 'Android']];
 const app = document.getElementById('app');
-const state = { authed: false, view: 'overview', range: '30d', platform: 'all', nav: [], data: null, error: null, loading: false, seq: 0, focus: null };
+const state = { authed: false, view: 'overview', range: '7d', platform: 'all', nav: [], data: null, error: null, loading: false, seq: 0, focus: null };
 let afterAttach = [];
 
 // ---------------------------------------------------------------------------
@@ -329,90 +331,6 @@ function ranksPanel(c) {
   });
 }
 
-// The benchmarks' own range, 7 or 30 days, apart from the page's: kept on this device. The range the page isn't on is
-// fetched once a load and kept until the next.
-const BENCH_RANGES = [['7d', '7 days'], ['30d', '30 days']], benchCache = new Map();
-let benchRange = (() => { try { return localStorage.getItem('abyssol.bench'); } catch { return null; } })();
-if (!BENCH_RANGES.some(([id]) => id === benchRange)) benchRange = '30d';
-
-/** The benchmarks panel with its 7-day / 30-day switch: the page's own figures when the ranges agree, else fetched. */
-function benchPanel(fromPage) {
-  const el = h('section', { class: 'panel wide' }), key = (r) => `${state.view}|${state.platform}|${r}`;
-  benchCache.set(key(state.range), fromPage);
-  const paint = () => {
-    if (openInfo && el.contains(openInfo.btn)) closeInfo();
-    const toggle = h('div', { class: 'seg', role: 'group', 'aria-label': 'Benchmark range' }, BENCH_RANGES.map(([id, text]) => h('button', {
-      type: 'button', class: id === benchRange ? 'on' : '', 'aria-pressed': String(id === benchRange),
-      onclick: () => { if (id === benchRange) return; benchRange = id; try { localStorage.setItem('abyssol.bench', id); } catch { /* private mode */ } paint(); },
-    }, text)));
-    const k = key(benchRange), b = benchCache.get(k);
-    if (b) return el.replaceChildren(...benchBody(b, toggle));
-    el.replaceChildren(...benchBody(null, toggle, b === null ? 'No figures for this range yet.' : 'Loading…'));
-    if (b === undefined) {
-      const seq = state.seq; benchCache.set(k, false);
-      const keep = (v) => { if (seq === state.seq) benchCache.set(k, v); };
-      api.game(state.view, benchRange, state.platform).then((body) => keep(body.extras?.benchmarks || null), (e) => keep({ error: explain(e) }))
-        .then(() => { if (el.isConnected) paint(); });
-    }
-  };
-  paint();
-  el.md = () => benchMd(benchCache.get(key(benchRange)));
-  return el;
-}
-
-/** The benchmarks as Markdown, a table a group. */
-function benchMd(b) {
-  const title = `## Against the average, last ${benchRange === '7d' ? '7' : '30'} days`;
-  if (!b || b.error) return blocks(title, `_${b?.error || 'Not loaded yet.'}_`);
-  const f = (v, r) => (v == null ? '' : fmt(v, r.format));
-  const rows = (list) => mdTable(['Metric', 'Ours', 'Average', 'Usual range', 'Verdict', 'How ours is worked out', 'Compared with'], list.map((r) => [
-    r.label, r.value == null ? '—' : f(r.value, r), r.average == null ? '' : `${f(r.average, r)}${r.percentiles ? ' (median)' : ''}`,
-    r.low != null && r.high != null ? `${f(r.low, r)} to ${f(r.high, r)}` : r.high != null ? `top quarter ${f(r.high, r)}` : '',
-    r.short || r.need || 'No figure yet', [r.how, r.note].filter(Boolean).join(' — '), r.peer_group]));
-  const groups = b.groups?.length ? b.groups : [null];
-  return blocks(title, groups.map((g) => [g && `### ${g}`, rows(b.rows.filter((r) => !g || r.group === g))]));
-}
-
-/** A game's own numbers beside the average: the number, a bar for it on a track with a tick at the average and a band for the usual range, and a short verdict. The reasoning is behind each row's info button. */
-function benchBody(b, toggle, wait) {
-  if (b?.error) { wait = b.error; b = null; }
-  const f = (v, r) => fmt(v, r.format);
-  const row = (r) => {
-    const top = Math.max(r.value || 0, r.average || 0, r.high || 0, r.top || 0) * 1.12 || 1, pct = (v) => Math.max(0, Math.min(100, (v / top) * 100)), at = (v) => `${pct(v).toFixed(2)}%`;
-    const range = r.low != null && r.high != null ? `${f(r.low, r)} to ${f(r.high, r)}` : null;
-    const words = [`${r.label}: ${r.value == null ? 'no figure yet' : f(r.value, r)}`, r.average != null && `average ${f(r.average, r)}`, range && `${r.percentiles ? '25th to 75th percentile' : 'usual range'} ${range}`].filter(Boolean).join(', ');
-    const track = h('div', { class: 'bullet', role: 'img', 'aria-label': words, title: words });
-    if (range) { const band = h('span', { class: 'bullet-band' }); band.style.left = at(r.low); band.style.width = `calc(${at(r.high)} - ${at(r.low)})`; track.append(band); }
-    if (r.value != null) { const bar = h('span', { class: 'bullet-bar' }); bar.style.width = at(r.value); track.append(bar); }
-    if (r.average != null) { const tick = h('span', { class: 'bullet-tick' }); tick.style.left = at(r.average); track.append(tick); }
-    // One small figure under the track says what the tick (or, with no average, the band) stands for.
-    const mark = r.average ?? (range ? (r.low + r.high) / 2 : null);
-    const under = mark == null ? null : h('span', { class: `bullet-at${pct(mark) < 12 ? ' l' : pct(mark) > 88 ? ' r' : ''}`, 'aria-hidden': 'true' }, r.average != null ? f(r.average, r) : `${f(r.low, r)}–${f(r.high, r)}`);
-    if (under) under.style.left = at(mark);
-    const about = info(r.label, say(r.what),
-      fact('Ours', r.value == null ? r.need || 'No figure yet' : f(r.value, r)), r.how && h('p', { class: 'pop-sub' }, r.how),
-      r.average != null && fact(r.percentiles ? 'Median' : 'Average', f(r.average, r)),
-      range && fact(r.percentiles ? '25th to 75th percentile' : 'Usual range', range),
-      !range && r.high != null && fact('Top quarter', f(r.high, r)),
-      r.top != null && fact('Top games', f(r.top, r)), fact('Compared with', r.peer_group), fact('Verdict', r.verdict), say(r.note), say(r.where),
-      h('p', null, h('a', { class: 'link', href: r.url, target: '_blank', rel: 'noopener noreferrer' }, r.source)));
-    return h('li', { class: `bench${r.value == null ? ' bench-none' : ''}` },
-      h('div', { class: 'bench-name' }, r.label),
-      h('div', { class: 'bench-you' }, r.value == null ? '—' : f(r.value, r)),
-      h('div', { class: 'bench-bar' }, track, under),
-      h('div', { class: 'bench-pill' }, r.short ? tag(r.short, r.tone || 'flat') : h('span', { class: 'bench-need' }, r.need || 'No figure yet')),
-      about);
-  };
-  const key = h('ul', { class: 'legend' }, [['bullet-bar', 'Ours'], ['bullet-tick', 'Average'], ['bullet-band', 'Usual range']].map(([c, label]) => h('li', null, h('span', { class: `key ${c}` }), label)));
-  const head = panelHead('Against the average', info('Against the average',
-    say('Each row sets the game’s own number beside the average for a launch like it: a game released with no marketing wherever a figure for one exists.'),
-    say('The bar is ours, the tick is the average, and the band is the usual range. Each row’s button says how ours is worked out and where the average comes from.'),
-    say('Ours is worked out over the last 7 or 30 days, whichever the switch is on, from the latest sync. Rows that are monthly by definition stay on the last 30 days.')), toggle, key);
-  if (!b) return [head, h('p', { class: 'bench-wait' }, wait)];
-  const groups = b.groups?.length ? b.groups : [null];
-  return [head, ...groups.flatMap((g) => [g && h('h3', { class: 'bench-group' }, g), h('ul', { class: 'benches' }, b.rows.filter((r) => !g || r.group === g).map(row))]).filter(Boolean)];
-}
-
 /** Seconds as a short token: 4.2s, 12m, 1.5h. */
 const brief = (s) => (s < 90 ? `${s < 10 ? Math.round(s * 10) / 10 : Math.round(s)}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${(s / 3600).toFixed(1)}h`);
 const PLAT = { ios: 'iOS', android: 'Android' };
@@ -468,71 +386,6 @@ function storiesPanel(s) {
     () => blocks('## What players did, last 24 hours', mdAbout(about), [...list.children].map((li) => `- ${[...li.children].map(cell).join(' · ')}`).join('\n')));
 }
 
-const RET_MODES = [['total', 'All'], ['version', 'By version'], ['week', 'By start week']];
-let retMode = (() => { try { return localStorage.getItem('abyssol.retention'); } catch { return null; } })();
-if (!RET_MODES.some(([id]) => id === retMode)) retMode = 'total';
-const ratio = (k) => (k ? `${fmt(k.rate, 'pct')} (${fmt(k.back, 'int')} of ${fmt(k.size, 'int')})` : '—');
-
-/** Exact-day retention: a line a cohort, all of them, by starting version or by starting week; n on every point. */
-function retentionPanel(c) {
-  const title = 'Retention, exact days';
-  if (c.empty) return panel({ title, empty: c.empty });
-  const notes = (c.summary || []).map((x) => fact(`${x.source}${x.platform ? `, ${x.platform === 'ios' ? 'iOS' : 'Android'}` : ''}`,
-    `${x.versions ? `${x.versions}, ` : ''}${fmt(x.n, 'int')} new players${x.n_new != null ? ` (${fmt(x.n_new, 'int')} new saves)` : ''}, ${x.zone === 'UTC' ? 'UTC' : 'Central time'} days, through ${day(x.through)}${x.excluded ? `. Left out: ${Object.entries(x.excluded).filter(([, v]) => v).map(([k, v]) => `${v} ${{ review: 'App Review and pre-launch', emulator: 'emulator', listed: 'own devices', no_day0: 'who started before PostHog', never_on_sale: 'on a version never on sale' }[k] || k}`).join(', ') || 'nobody'}` : ''}`));
-  const about = info(title, fact('Source', c.source), notes,
-    say('Day 0 is a player\'s first launch. Day N counts them only if they played on that exact calendar day: the days between are never filled in, so the curve need not fall. A day counts once it has ended for that player, and n is the players whose day N has ended.'),
-    say('PostHog and GameAnalytics are kept apart: a player cannot be followed from one to the other. GameAnalytics covers 1.3.2 to 1.3.7 and stops on Nov 25, when 1.3.8 took its SDK out; its installs include players who started before 1.3.2.'),
-    c.ga_read && say(`GameAnalytics read by hand on ${c.ga_read.read_at}.`));
-  const lines = () => c.lines[retMode] || [];
-  let chart = null, tableOn = false;
-  const box = h('div', { class: 'chart' }), key = h('div'), cap = h('div', { class: 'cap' }), tableBox = h('div');
-  box.style.height = '300px';
-  const tableOf = () => {
-    const ls = lines();
-    return { columns: ['Day', ...ls.map((l) => l.label)], rows: Array.from({ length: 31 }, (_, d) => [`Day ${d}`, ...ls.map((l) => { const p = l.points[d]; return p.n ? `${fmt(p.rate, 'pct')} · ${fmt(p.back, 'int')}/${fmt(p.n, 'int')}` : '—'; })]).filter((r, d) => d === 0 || r.slice(1).some((v) => v !== '—')) };
-  };
-  const draw = () => {
-    dropChart(chart); chart = null;
-    const ls = lines(), cv = h('canvas', { role: 'img', 'aria-label': 'Share of new players who played on exactly day N' });
-    box.replaceChildren(cv);
-    key.replaceChildren(legend(ls.map((l, i) => ({ label: `${l.label} · n ${fmt(l.n, 'int')}`, color: COHORT[i % COHORT.length] }))));
-    cap.textContent = `Day 0 is everyone (100%), left off the plot. Labels on the points are came back / n.`;
-    if (tableOn) tableBox.replaceChildren(dataTable(tableOf()));
-    box.hidden = tableOn; tableBox.hidden = !tableOn;
-    if (!tableOn && box.isConnected) chart = retentionLines(cv, { lines: ls });
-  };
-  const modes = h('div', { class: 'seg', role: 'group', 'aria-label': 'Group the cohorts' }, RET_MODES.map(([id, text]) => h('button', {
-    type: 'button', class: id === retMode ? 'on' : '', 'aria-pressed': String(id === retMode),
-    onclick: (e) => { retMode = id; try { localStorage.setItem('abyssol.retention', id); } catch { /* private mode */ } for (const b of modes.children) { const on = b === e.currentTarget; b.className = on ? 'on' : ''; b.setAttribute('aria-pressed', String(on)); } draw(); },
-  }, text)));
-  const tbtn = h('button', { class: 'ghost small', type: 'button', 'aria-pressed': 'false', onclick: () => { tableOn = !tableOn; tbtn.setAttribute('aria-pressed', String(tableOn)); tbtn.textContent = tableOn ? 'Chart' : 'Table'; draw(); } }, 'Table');
-  const stats = h('div', { class: 'tstats' }, (c.summary || []).flatMap((x) => {
-    const who = (c.summary.length > 1 ? `${x.source}${x.platform === 'android' ? ' Android' : x.platform === 'ios' ? ' iOS' : ''} ` : '');
-    return [['D1', x.d1], ['D7', x.d7], ['Came back at least once', x.came]].map(([k, v]) => h('div', { class: 'tstat' },
-      h('div', { class: 'stat-label' }, `${who}${k}`), h('div', { class: 'stat-value' }, v ? fmt(v.rate, 'pct') : '—'), h('div', { class: 'stat-sub' }, v ? `${fmt(v.back, 'int')} of ${fmt(v.size, 'int')}` : 'No day over yet')));
-  }));
-  afterAttach.push(draw);
-  const section = h('section', { class: 'panel wide' }, panelHead(title, about, modes, tbtn), h('div', { class: 'panel-body' }, stats, key, box, tableBox, cap));
-  section.md = () => blocks(`## ${title}`, mdAbout(about),
-    mdTable(['Source', 'D1', 'D7', 'Came back at least once'], (c.summary || []).map((x) => [`${x.source} ${x.platform === 'android' ? 'Android' : 'iOS'}${x.versions ? ` ${x.versions}` : ''}`, ratio(x.d1), ratio(x.d7), ratio(x.came)])),
-    `**${RET_MODES.find(([id]) => id === retMode)[1]}**`, (({ columns, rows }) => mdTable(columns, rows))(tableOf()));
-  return section;
-}
-
-/** Days played in a player's first seven (days 0 to 6), among those whose day 6 has ended. PostHog only. */
-function daysPlayedPanel(c) {
-  const list = (c.summary || []).filter((x) => x.days);
-  if (!list.length) return null;
-  const rows = list.flatMap((x) => x.days.counts.map((d) => ({ ...d, v: d.players, who: list.length > 1 ? `${x.platform === 'android' ? 'Android' : 'iOS'} · ` : '', n: x.days.n })));
-  return barsPanel({
-    title: `Days played in the first week · n ${list.map((x) => fmt(x.days.n, 'int')).join(' / ')}`, source: 'PostHog', rows,
-    about: [say('Of the new players whose day 6 has ended, how many of their first seven days (day 0 to day 6) they played on. Day 0 always counts, so 1 means they never came back that week.'), list.map((x) => fact(`${x.platform === 'android' ? 'Android' : 'iOS'} players`, fmt(x.days.n, 'int')))],
-    label: (r) => `${r.who}${r.days} ${r.days === 1 ? 'day' : 'days'}`, valueText: (r) => `${fmt(r.players, 'int')} · ${fmt(r.share, 'pct')}`,
-    tip: (r) => [`${fmt(r.players, 'int')} of ${fmt(r.n, 'int')} players`, fmt(r.share, 'pct')],
-    columns: ['Days played', 'Players', 'Share'], cells: (r) => [`${r.who}${r.days}`, fmt(r.players, 'int'), fmt(r.share, 'pct')],
-  });
-}
-
 function barsPanel({ title, source, about, empty, rows, label, valueText, tip, columns, cells, color }) {
   return panel({
     title, source, about, empty,
@@ -584,10 +437,9 @@ function gameView(v) {
     withMd(h('div', { class: 'kpis' }, v.kpis.map((k) => kpiCard(k, v.days))), () => blocks('## Key numbers', kpisMd(v.kpis, v.days))),
     h('div', { class: 'grid' },
       playersPanel(v.charts.players), downloadsPanel(v.charts.downloads), x.listing ? listingPanel(x.listing) : ranksPanel(v.charts.ranks),
-      x.listing && ranksPanel(v.charts.ranks), x.listing && retentionPanel(v.charts.retention), x.listing && daysPlayedPanel(v.charts.retention),
-      x.benchmarks && benchPanel(x.benchmarks),
+      x.listing && ranksPanel(v.charts.ranks),
       x.projected && projectedPanel(x.projected),
-      revenuePanel(v.charts.revenue), !x.listing && retentionPanel(v.charts.retention), !x.listing && daysPlayedPanel(v.charts.retention),
+      revenuePanel(v.charts.revenue),
       ftuePanel(v.charts.ftue), productsPanel(v.charts.products),
       x.stories && storiesPanel(x.stories), syncPanel(v.sync)),
     x.diagnostics && diagnosticsGrid(x.diagnostics, kit),
@@ -661,7 +513,7 @@ const hrefFor = (view, platform = state.platform, range = state.range) => {
 
 function readHash() {
   const m = /^#\/(?:overview|game\/([a-z0-9-]+))(?:\?(.*))?$/.exec(location.hash), q = new URLSearchParams(m?.[2] || '');
-  state.view = m?.[1] || 'overview';
+  state.view = m?.[1] || (m ? 'overview' : 'pearl-tide');
   if (RANGES.some(([id]) => id === q.get('range'))) state.range = q.get('range');
   state.platform = state.view !== 'overview' && PLATFORMS.some(([id]) => id === q.get('platform')) ? q.get('platform') : 'all';
   // A notification's link (?focus=diagnostics) lands on the regressions, or the diagnostics when none are left.
@@ -677,7 +529,7 @@ function seg(label, options, current, href) {
 function paintChrome() {
   const tab = (view, label, status) => h('a', { href: hrefFor(view, 'all'), class: `tab${state.view === view ? ' on' : ''}`, 'aria-current': state.view === view ? 'page' : null }, label, status && pill(status.status, status.label, 'quiet'));
   header.replaceChildren(
-    h('div', { class: 'brand' }, icon('wave', 'logo'), 'Abyssol'),
+    h('a', { class: 'brand', href: hrefFor(state.view === 'overview' ? 'pearl-tide' : state.view) }, icon('wave', 'logo'), 'Dashboard'),
     h('nav', { class: 'tabs', 'aria-label': 'Games' }, tab('overview', 'Overview'), state.nav.map((g) => tab(g.slug, g.name, { status: g.status, label: g.status_label }))),
     (() => {
       const critical = alertsOf(state.data?.body).some((a) => a.severity === 'critical');
@@ -743,7 +595,7 @@ function paintMain() {
   const kids = [];
   if (state.error) kids.push(h('div', { class: 'banner', role: 'alert' }, icon('alert'), h('span', null, explain(state.error)), h('button', { class: 'ghost small', type: 'button', onclick: () => load() }, 'Try again')));
   const d = state.data;
-  if (d && d.view === state.view) kids.push(...(d.view === 'overview' ? overviewView(d.body) : gameView(d.body)));
+  if (!state.error && d && d.view === state.view && d.body.range === state.range && (d.body.platform || 'all') === state.platform) kids.push(...(d.view === 'overview' ? overviewView(d.body) : gameView(d.body)));
   else if (!state.error) kids.push(h('div', { class: 'kpis' }, Array.from({ length: 6 }, () => h('div', { class: 'kpi skeleton' }))), h('div', { class: 'grid' }, h('div', { class: 'panel wide skeleton tall' })));
   main.replaceChildren(...kids);
   main.classList.remove('refetching');
@@ -753,10 +605,9 @@ function paintMain() {
 
 async function load() {
   const seq = ++state.seq;
-  state.loading = true; state.error = null; benchCache.clear();
+  state.loading = true; state.error = null;
   paintChrome();
-  // What is on screen stays, dimmed, until the new numbers arrive.
-  if (state.data?.view === state.view) main.classList.add('refetching'); else paintMain();
+  if (state.data?.view === state.view && state.data.body.range === state.range && (state.data.body.platform || 'all') === state.platform) main.classList.add('refetching'); else paintMain();
   try {
     const body = state.view === 'overview' ? await api.overview(state.range) : await api.game(state.view, state.range, state.platform);
     if (seq !== state.seq) return;
@@ -779,11 +630,19 @@ async function load() {
 function showApp() {
   state.authed = true;
   try { state.nav = JSON.parse(sessionStorage.getItem('abyssol.nav')) || []; } catch { state.nav = []; }
+  dashboard?.close(); dashboard=null;
+  closeInfo(); destroyCharts(); state.seq++;state.loading=false;
+  readHash();
+  if (['pearl-tide','chillwater-lake'].includes(state.view) && !state.focus) {
+    dashboard = mobile(app, { slug: state.view, platform: state.platform, days: parseInt(state.range,10), notify: () => openNotifications({h,icon}), signOut, expired: () => showLogin() });
+    return;
+  }
   app.replaceChildren(h('a', { class: 'skip', href: '#main' }, 'Skip to the numbers'), header, toolbar, main);
-  readHash(); load();
+  load();
 }
 
 function showLogin(message = '') {
+  dashboard?.close();dashboard=null;
   state.authed = false; state.data = null; state.seq++;
   destroyCharts();
   const user = h('input', { type: 'text', name: 'username', id: 'username', autocomplete: 'username', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', required: true, autofocus: true });
@@ -809,9 +668,9 @@ async function signOut() {
   showLogin();
 }
 
-window.addEventListener('hashchange', () => { if (state.authed) { readHash(); load(); } });
+window.addEventListener('hashchange', () => { if (state.authed) showApp(); });
 // The sync runs hourly: look again every ten minutes while the page is in front.
-setInterval(() => { if (state.authed && !state.loading && document.visibilityState === 'visible') load(); }, 600000);
+setInterval(() => { if (state.authed && !state.loading && document.visibilityState === 'visible') dashboard ? dashboard.refresh() : load(); }, 600000);
 
 startWorker();
 (async () => {

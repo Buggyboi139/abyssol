@@ -9,7 +9,8 @@
 import { sameSecret } from '../../../server/auth.js';
 import { db } from '../../../server/db.js';
 import { json } from '../../../server/http.js';
-import { notifyChanges } from '../../../server/notify.js';
+import config from '../../../config/games.json';
+import { deliver, messages } from '../../../server/notify.js';
 
 const SALES = new Set(['INITIAL_PURCHASE', 'RENEWAL', 'NON_RENEWING_PURCHASE']);
 const PLATFORM = { APP_STORE: 'ios', MAC_APP_STORE: 'ios', PLAY_STORE: 'android' };
@@ -42,10 +43,19 @@ export async function onRequestPost({ request, env, waitUntil }) {
   // Anything that is not a production sale is acknowledged, so RevenueCat doesn't send it again.
   if (!sale) return json({ ok: true, counted: false });
   const store = db(env);
-  const counted = await store.rpc('dashboard_record_sale', { p_event_id: sale.id, p_game: game, p_platform: sale.platform, p_at: sale.at, p_metrics: sale.metrics });
+  const transaction = body.event.transaction_id;
+  const key = transaction ? await crypto.subtle.digest('SHA-256', new TextEncoder().encode(game + ':' + transaction)) : null;
+  const id = key ? 'purchase:' + Array.from(new Uint8Array(key), b => b.toString(16).padStart(2, '0')).join('') : sale.id;
+  const counted = await store.rpc('dashboard_record_sale', { p_event_id: id, p_game: game, p_platform: sale.platform, p_at: sale.at, // Receipt counters are independent of authoritative totals. This also
+    // handles an out-of-order first delivery after the pull already saw it.
+    p_metrics: { webhook_sales: 1, webhook_gross: sale.metrics.revenue } });
   if (counted === true) {
-    // The sale goes to the phones now rather than at the next hourly sync, after the answer if the platform allows.
-    const tell = notifyChanges(env, store, { sale: { game, product: sale.product } }).catch((e) => console.error(`push after sale: ${e?.message || e}`));
+    // Send the receipt immediately without advancing the confirmed sales baseline.
+    const changes = ['transactions', 'revenue'].map(metric => ({
+      kind: 'sales', game_slug: game, game: config.games.find(g => g.slug === game)?.display_name || game,
+      platform: sale.platform, metric, delta: sale.metrics[metric],
+    }));
+    const tell = deliver(env, store, messages(changes, { sale: { game, product: sale.product } })).catch((e) => console.error(`push after sale: ${e?.message || e}`));
     if (typeof waitUntil === 'function') waitUntil(tell); else await tell;
   }
   return json({ ok: true, counted: counted === true });

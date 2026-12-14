@@ -240,7 +240,7 @@ test('a sale reaches the phone from the webhook within the request, named, and o
   expect(await r.json()).toEqual({ ok: true, counted: true });
   expect(pushed.map((p) => p.url).sort()).toEqual([`${PUSH}/send/gone`, `${PUSH}/send/sales-phone`]);
   const got = wants.read(pushed.find((p) => p.url.endsWith('sales-phone')).body);
-  expect(got).toEqual({ title: 'Pearl Tide: a sale, $4.99', body: 'pack.nixie on Android · 1 sale today, $4.99 · $4.99 all time', url: '/#/game/pearl-tide', tag: 'sales-pearl-tide' });
+  expect(got).toEqual({ title: 'Pearl Tide: a sale, $4.99', body: 'pack.nixie on Android', url: '/#/game/pearl-tide', tag: 'sales-pearl-tide' });
   expect(pushed[0].headers.urgency).toBe('high');
   expect(await rpc(pg, 'dashboard_push_device', { p_endpoint: gone.sub.endpoint })).toBeNull();
   expect((await rpc(pg, 'dashboard_push_recent', {}))[0]).toMatchObject({ kind: 'sales', title: 'Pearl Tide: a sale, $4.99', sent: 1 });

@@ -11,6 +11,7 @@ import { encrypt, vapidHeader, makeVapidKeys, fromB64u, b64u, vapidOf, pushHostO
 import { messages } from '../server/notify.js';
 import { sync } from '../sync/run.mjs';
 import { loadGames } from '../sync/lib/config.mjs';
+import { fixtureGames } from './games.mjs';
 import { mockFetch, mockEnv, mockGameDb, mockGames } from '../sync/mock/fetch.mjs';
 import { pages } from './pages.mjs';
 
@@ -186,7 +187,7 @@ test('a bad App Store read is a sync problem and never makes ratings look new', 
     const zero = mode === 'zero' || (mode !== 'good' && cc !== 'us' && cc !== 'ca');
     return Response.json({ resultCount: 1, results: [{ trackId: 6820164397, version: '1.3.9', userRatingCount: zero ? 0 : n, userRatingCountForCurrentVersion: zero ? 0 : n, averageUserRating: zero ? 0 : avg }] });
   };
-  const g = loadGames().filter((x) => x.slug === 'pearl-tide').map((x) => ({ ...x, storefronts: ['us', 'ca', 'gb'], search_terms: [] }));
+  const g = fixtureGames().filter((x) => x.slug === 'pearl-tide').map((x) => ({ ...x, storefronts: ['us', 'ca', 'gb'], search_terms: [] }));
   const run = async (m) => {
     mode = m;
     const r = await sync({ what: 'listing', games: g, env, fetchImpl: dbFetch(pg, DB, apple), pause: 0, now: Date.parse('2026-11-28T20:00:00Z') });
@@ -253,7 +254,7 @@ test('a sale reaches the phone from the webhook within the request, named, and o
 test('the hourly sync tells the phone what it brought in, and a push service that is down never fails the sync', async () => {
   const phone = browser('sync-phone');
   await rpc(pg, 'dashboard_push_subscribe', { p_endpoint: phone.sub.endpoint, p_p256dh: phone.sub.keys.p256dh, p_auth: phone.sub.keys.auth });
-  const g = mockGames(loadGames()), fake = mockFetch();
+  const g = mockGames(fixtureGames()), fake = mockFetch();
   const run = (days) => sync({ what: 'hourly', games: g, days, env: { ...mockEnv(g), ...env }, fetchImpl: dbFetch(pg, DB, (u, o) => (String(u).startsWith(PUSH) ? globalThis.fetch(u, o) : fake(u, o))), queryGameDb: mockGameDb, pause: 0 });
   await run(3);
   await rpc(pg, 'dashboard_push_changes');

@@ -6,6 +6,7 @@ import { test, expect, beforeAll } from 'bun:test';
 import { makeDb, dbFetch, rpc, LOCAL_KEY } from '../scripts/localdb.mjs';
 import { sync } from '../sync/run.mjs';
 import { loadGames, gameRows } from '../sync/lib/config.mjs';
+import { fixtureGames } from './games.mjs';
 import { mockFetch, mockEnv, mockGames, diagCast, DIAG_COLS, MOCK_ON_SALE } from '../sync/mock/fetch.mjs';
 import fs from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
@@ -17,12 +18,12 @@ const DB = 'http://db.test', ZONE = 'America/Los_Angeles', H = 3600000, DAYMS = 
 let pg;
 beforeAll(async () => {
   pg = await makeDb();
-  await rpc(pg, 'dashboard_sync_games', { p_games: gameRows(loadGames(), ZONE) });
+  await rpc(pg, 'dashboard_sync_games', { p_games: gameRows(fixtureGames(), ZONE) });
 });
 
 const objects = (cols, list) => list.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i]])));
 const castRows = (today, now) => { const c = diagCast(today, now); return { players: objects(DIAG_COLS.players, c.players), events: objects(DIAG_COLS.events, c.events), lost: objects(DIAG_COLS.lost, c.lost) }; };
-const pearl = () => mockGames(loadGames()).find((g) => g.slug === 'pearl-tide');
+const pearl = () => mockGames(fixtureGames()).find((g) => g.slug === 'pearl-tide');
 const RULES = { listed: new Set(), onSale: { ios: MOCK_ON_SALE, android: MOCK_ON_SALE }, cities: { ios: ['Cupertino'] } };
 // A time whose next hour is the same reporting day, so the throttle's checks don't straddle midnight.
 const steadyNow = () => { let t = Date.now(); if (dayIn(t + 2 * H, ZONE) !== dayIn(t, ZONE)) t -= 3 * H; return t; };
@@ -32,7 +33,7 @@ const readout = (now = steadyNow()) => {
 };
 
 // One posthog pass for Pearl Tide against the mock APIs and the local database.
-const posthogSync = ({ games = mockGames(loadGames()), now, wrap = (f) => f, dryRun = false } = {}) => {
+const posthogSync = ({ games = mockGames(fixtureGames()), now, wrap = (f) => f, dryRun = false } = {}) => {
   const fake = mockFetch();
   return sync({ what: 'posthog', only: 'pearl-tide', games, days: 3, now, dryRun, env: { ...mockEnv(games), ...(dryRun ? {} : { SUPABASE_URL: DB, SUPABASE_SERVICE_ROLE_KEY: LOCAL_KEY }) }, fetchImpl: wrap(dryRun ? fake : dbFetch(pg, DB, fake)), pause: 0 });
 };
@@ -180,7 +181,7 @@ test('config: a flagship pattern that is not a pattern, or a shortage event a qu
   const g = pearl();
   expect(() => settings({ ...g, posthog: { ...g.posthog, diagnostics: { flagships: { ios: ['(['] } } } })).toThrow(/flagships\.ios "\(\["/);
   expect(() => settings({ ...g, posthog: { ...g.posthog, diagnostics: { shortage_event: "x'y" } } })).toThrow(/characters a query cannot hold/);
-  const chill = loadGames().find((x) => x.slug === 'chillwater-lake');
+  const chill = fixtureGames().find((x) => x.slug === 'chillwater-lake');
   expect(settings(chill)).toMatchObject({ window_days: 14, first_minutes: 5, shortage_event: null, first_event: 'FTUE:01_Loaded' });
 });
 
@@ -252,7 +253,7 @@ test('a database without the diagnostics table loses the history and nothing els
 });
 
 test('a release missing from on_sale is named in the run, and iOS takes its time from the listing until config has it', async () => {
-  const games = mockGames(loadGames()).map((g) => (g.slug !== 'pearl-tide' ? g : { ...g, posthog: { ...g.posthog, cohorts: { ...g.posthog.cohorts, on_sale: { ios: { '1.3.9': '2020-01-01T00:00:00Z' }, android: MOCK_ON_SALE } } } }));
+  const games = mockGames(fixtureGames()).map((g) => (g.slug !== 'pearl-tide' ? g : { ...g, posthog: { ...g.posthog, cohorts: { ...g.posthog.cohorts, on_sale: { ios: { '1.3.9': '2020-01-01T00:00:00Z' }, android: MOCK_ON_SALE } } } }));
   await forgetReadout();
   await pg.query(`delete from game_facts where game_slug = 'pearl-tide' and key = 'listing.ios'`);
   const lagging = await posthogSync({ games });

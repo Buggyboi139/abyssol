@@ -49,13 +49,13 @@
       "slug": "chillwater-lake",
       "display_name": "Chillwater Lake",
       "env_prefix": "CHILLWATER",
-      "status": "in_review",
+      "status": "live",
       "genre": "simulation",
       "ios_bundle_id": "com.lakeangler.game",
       "android_package_id": "com.lakeangler.game",
       "platforms": {
-        "ios": { "status": "in_review", "app_store_id": "6838396514" },
-        "android": { "status": "in_review" }
+        "ios": { "status": "live", "app_store_id": "6838396514", "launched": "2026-12-11" },
+        "android": { "status": "live", "launched": "2026-12-13" }
       },
       "storefronts": ["us", "ca", "gb", "au", "mx", "sa"],
       "search_terms": ["fishing simulator", "realistic fishing", "bass fishing games", "fly fishing simulator", "boat fishing simulator", "carp fishing", "trout fishing games", "fishing games", "fly fishing", "boat simulator"],
@@ -65,7 +65,7 @@
           "_": "As Pearl Tide's. Fill on_sale with each store's on-sale time on launch day, before the statuses go live: with nothing listed every device counts, App Review's and TestFlight's included (iOS's listing time fills in once the listing is live).",
           "zone": "America/Chicago",
           "first_event": "FTUE:01_Loaded",
-          "on_sale": { "ios": {}, "android": {} },
+          "on_sale": { "ios": { "1.0.1": "2026-12-11T19:22:16Z" }, "android": { "1.0.1": "2026-12-13T17:00:00Z" } },
           "review_cities": { "ios": ["Cupertino"] }
         },
         "diagnostics": { "window_days": 14, "first_minutes": 5, "flagships": {} }

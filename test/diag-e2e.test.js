@@ -8,6 +8,7 @@ import nodeCrypto from 'node:crypto';
 import { makeDb, dbFetch, rpc, LOCAL_KEY } from '../scripts/localdb.mjs';
 import { sync } from '../sync/run.mjs';
 import { loadGames, gameRows } from '../sync/lib/config.mjs';
+import { fixtureGames } from './games.mjs';
 import { mockFetch, mockEnv, mockGames, diagCast, DIAG_COLS, diagPage, refuseOffset } from '../sync/mock/fetch.mjs';
 import { SECTIONS } from '../sync/sources/posthog_diag.mjs';
 import { dayIn, dayStart } from '../server/zone.js';
@@ -55,8 +56,8 @@ const run = (now, slow) => sync({ what: 'posthog', only: 'pearl-tide', games, da
 beforeAll(async () => {
   pg = await makeDb();
   globalThis.fetch = dbFetch(pg, DB, globalThis.fetch);
-  games = mockGames(loadGames());
-  await rpc(pg, 'dashboard_sync_games', { p_games: gameRows(loadGames(), ZONE) });
+  games = mockGames(fixtureGames());
+  await rpc(pg, 'dashboard_sync_games', { p_games: gameRows(fixtureGames(), ZONE) });
   const keys = await makeVapidKeys();
   env = { ...mockEnv(games), SUPABASE_URL: DB, SUPABASE_SERVICE_ROLE_KEY: LOCAL_KEY, VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'https://dash.test', PUSH_HOSTS: 'push.test' };
   // A phone that asked for regressions only.

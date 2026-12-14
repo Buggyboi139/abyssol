@@ -3,15 +3,18 @@
 The signed-in dashboard opens on Pearl Tide. Switch games or platforms in the
 header. Home, Players, Retention, Revenue and Compare each scroll independently.
 The bell opens source status, notification settings, diagnostics and sign-out.
-Revenue opens checkout details directly. The snapshot in that report has its
-own dates. Error rates use all price taps and errors across both platforms.
-Individual product errors and failure reasons use the selected platform.
+Revenue opens checkout details directly. The first card matches Revenue’s
+dates and platform. The diagnostic window below it shows errors divided by
+price taps on the selected platform. Older snapshots label combined totals.
+The shortfall card covers both stores.
 
 **Unique players** counts distinct PostHog IDs seen in the selected Pacific
 dates, including today. One ID seen in both stores contributes once to All.
-The seven-day per-store totals are checked against a second grouped query.
-Expand Who counts for the sample and exclusions. Activity includes players
-without a recorded first launch. Retention requires that first launch.
+A second grouped query checks the combined and per-store results for each
+of the 7, 30 and 90 day windows. Expand Who counts for the sample and exclusions.
+For players missing a first launch, the earliest versioned event supplies the
+release check. These IDs can count toward activity. Retention still requires a
+recorded first launch.
 Add each Android release time to the on_sale list in config/games.json.
 A missing release date appears on Players when it excludes active IDs.
 
@@ -292,6 +295,19 @@ keys. It refreshes changed histories first, then revisits prior purchases for
 refunds. A large initial import can take several runs. Until it catches up,
 the source reports incomplete coverage and leaves confirmed totals untouched.
 The browser never receives the checkpoint.
+
+### Diagnostics and comparison windows
+
+The PostHog sync saves the current window and a disjoint preceding window in
+`posthog.diagnostics`. The dashboard and regression checks use that pair when
+the optional daily archive is missing or behind. Truncated scans omit the prior
+window. The archive keeps 400 days of snapshots when installed.
+
+On an existing production database, apply only missing migrations individually
+after checking its schema. `20261209000100_diagnostics.sql` adds the daily
+archive. `20261209000200_alerts.sql` adds independent regression subscriptions
+and atomic claims. Review its update to existing subscriptions before applying
+it. Older databases combine sync and regression notifications under one setting.
 
 ### Notifications
 

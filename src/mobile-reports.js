@@ -115,7 +115,7 @@ export function mobileReports(ui) {
       barhead('Launch time', period(d)) +
       detail('First launch', sample(l.first), 'P90 ' + time(l.first?.p90)) +
       detail('Repeat launch', sample(l.repeat), 'P90 ' + time(l.repeat?.p90)) +
-      (l.outliers ? info(num(l.outliers) + ' loads outside 0–600 seconds excluded') : ''),
+      (l.outliers ? info(counted(l.outliers, 'load') + ' outside 0–600 seconds excluded') : ''),
     ) + surface(
       barhead('Launch issues', 'Both platforms') +
       mini('Quit while loading', num(quit.n), players(quit.players), [pct(quit.rate), change(quit.delta)].filter(Boolean).join(' · ')) +

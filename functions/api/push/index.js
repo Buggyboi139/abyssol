@@ -5,7 +5,7 @@
 import { db } from '../../../server/db.js';
 import { json, ApiError } from '../../../server/http.js';
 import { vapidOf, pushHostOk } from '../../../server/webpush.js';
-import { KINDS } from '../../../server/notify.js';
+import { KINDS, standingIn } from '../../../server/notify.js';
 
 const ENDPOINT = /^https:\/\/[^\s/]+\/\S{1,1800}$/, KEY = /^[A-Za-z0-9_-]{16,120}$/;
 const kindsOf = (v) => (Array.isArray(v) ? v.filter((k) => KINDS.some(([id]) => id === k)) : null);
@@ -18,7 +18,12 @@ export async function onRequestGet({ request, env }) {
   const vapid = vapidOf(env), endpoint = new URL(request.url).searchParams.get('endpoint') || '';
   const device = vapid && ENDPOINT.test(endpoint) ? await db(env).rpc('dashboard_push_device', { p_endpoint: endpoint }) : null;
   const recent = vapid ? await db(env).rpc('dashboard_push_recent', { p_limit: 12 }) : [];
-  return json({ configured: !!vapid, publicKey: vapid?.publicKey || null, device, recent, kinds: KINDS.map(([id, label, about]) => ({ id, label, about })) });
+  // Older installations deliver regressions under the sync subscription.
+  // Offer only settings this database can persist, matching the sender.
+  const combined = vapid && (await standingIn(db(env), [{ kind: 'alerts' }])).has('alerts');
+  const kinds = KINDS.filter(([id]) => !combined || id !== 'alerts').map(([id, label, about]) =>
+    combined && id === 'sync' ? { id, label: 'Sync problems & regressions', about: 'Source failures, game performance regressions and recoveries.' } : { id, label, about });
+  return json({ configured: !!vapid, publicKey: vapid?.publicKey || null, device, recent, kinds });
 }
 
 export async function onRequestPost({ request, env }) {

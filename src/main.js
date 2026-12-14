@@ -47,6 +47,7 @@ function showApp() {
 function showLogin(message = '') {
   dashboard?.close();
   dashboard = null;
+  document.querySelector('dialog.dlg')?.close();
   const user = h('input', { type: 'text', name: 'username', id: 'username', autocomplete: 'username', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', required: true, autofocus: true });
   const input = h('input', { type: 'password', name: 'password', id: 'password', autocomplete: 'current-password', required: true });
   const note = h('p', { class: 'login-note', role: 'alert' }, message);
@@ -65,7 +66,13 @@ function showLogin(message = '') {
 }
 
 async function signOut() {
-  try { await api.logout(); } catch { /* the cookie is cleared on the next try */ }
+  try { await api.logout(); }
+  catch {
+    showLogin('Sign-out could not be confirmed. Reconnect and retry to end this session.');
+    const retry = h('button', { type: 'button', class: 'ghost', onclick: signOut }, 'Retry sign-out');
+    app.querySelector('.login').append(retry);
+    return;
+  }
   try { sessionStorage.removeItem('abyssol.nav'); } catch { /* private mode */ }
   showLogin();
 }

@@ -5,13 +5,14 @@ import './style.css';
 import { api, Unauthorized, explain } from './api.js';
 import { fmt, day, moment, time, ago, deltaText, clockIn, dateOf } from './format.js';
 import { startWorker, openNotifications } from './push.js';
-import { cell, table as mdTable, about as mdAbout, emptyLine, blocks, pageMarkdown, copyText } from './markdown.js';
+import { cell, table as mdTable, about as mdAbout, emptyLine, blocks, pageMarkdown, copyText, digestMd } from './markdown.js';
+import { alertsPanel, overviewAlertsPanel, diagnosticsGrid, showDiagnostics } from './diagnostics.js';
 import { destroyCharts, dayBars, stackedDayBars, dayLines, retentionLines, dropChart, COHORT, sideBars, hourLines, growthLine, rankScatter, sparkline, colorOf, SERIES } from './charts.js';
 
 const RANGES = [['7d', '7D'], ['30d', '30D'], ['90d', '90D']];
 const PLATFORMS = [['all', 'All'], ['ios', 'iOS'], ['android', 'Android']];
 const app = document.getElementById('app');
-const state = { authed: false, view: 'overview', range: '30d', platform: 'all', nav: [], data: null, error: null, loading: false, seq: 0 };
+const state = { authed: false, view: 'overview', range: '30d', platform: 'all', nav: [], data: null, error: null, loading: false, seq: 0, focus: null };
 let afterAttach = [];
 
 // ---------------------------------------------------------------------------
@@ -194,6 +195,10 @@ const tiles = (list) => h('div', { class: 'tiles' }, list.map((t) => h('div', { 
 const stat = (label, value, sub) => h('div', { class: 'stat' }, h('div', { class: 'stat-label' }, label), h('div', { class: 'stat-value' }, value), sub && h('div', { class: 'stat-sub' }, sub));
 /** A small heading and the pills that belong to it. */
 const pills = (label, list) => { list = list.filter(Boolean); return list.length ? h('div', { class: 'pgroup' }, h('span', { class: 'pgroup-k' }, label), list) : null; };
+
+/** The building blocks the diagnostics module (diagnostics.js) draws with: it can't import this entry module. */
+const kit = { h, icon, info, fact, say, panel, panelHead, withMd, mdPanel, tag, chartBox, dataTable, legend, emptyState, stat, pills, caption, delta };
+const alertsOf = (body) => (Array.isArray(body?.games) ? body.games.flatMap((g) => g.alerts || []) : body?.alerts || []);
 
 // ---------------------------------------------------------------------------
 // Panels
@@ -574,6 +579,7 @@ const syncPanel = (sync) => withMd(h('section', { class: 'panel wide' },
 
 function gameView(v) {
   const x = v.extras, out = [
+    v.alerts?.length && alertsPanel(v.alerts, kit),
     v.today && todayPanel(v.today, v.clock),
     withMd(h('div', { class: 'kpis' }, v.kpis.map((k) => kpiCard(k, v.days))), () => blocks('## Key numbers', kpisMd(v.kpis, v.days))),
     h('div', { class: 'grid' },
@@ -584,6 +590,7 @@ function gameView(v) {
       revenuePanel(v.charts.revenue), !x.listing && retentionPanel(v.charts.retention), !x.listing && daysPlayedPanel(v.charts.retention),
       ftuePanel(v.charts.ftue), productsPanel(v.charts.products),
       x.stories && storiesPanel(x.stories), syncPanel(v.sync)),
+    x.diagnostics && diagnosticsGrid(x.diagnostics, kit),
   ].filter(Boolean);
   const more = [];
   if (x.hourly) more.push(panel({ title: x.hourly.series.length > 1 ? 'New and active players, last 48 hours' : `${x.hourly.series[0].label} players, last 48 hours`, about: [x.hourly.source.split(' · ').reduce((rows, part, i, all) => (i % 2 ? rows : [...rows, fact(part, all[i + 1])]), []), say(x.hourly.note)], wide: true, items: x.hourly.series.length > 1 ? x.hourly.series.map((s, i) => ({ label: s.label, color: colorOf(s, i) })) : null, table: () => ({ columns: ['Hour', ...x.hourly.series.map((s) => s.label)], rows: x.hourly.hours.map((t, i) => [moment(t), ...x.hourly.series.map((s) => fmt(s.values[i], 'int'))]).reverse() }), body: () => chartBox(200, 'Players each hour', (cv) => hourLines(cv, x.hourly)) }));
@@ -610,9 +617,10 @@ function gameView(v) {
 }
 
 function gameCard(g, days, index) {
-  const revenue = g.kpis.find((k) => k.id === 'revenue');
+  const revenue = g.kpis.find((k) => k.id === 'revenue'), n = g.alerts?.length || 0, critical = g.alerts?.some((a) => a.severity === 'critical');
   return h('a', { class: 'game-card', href: hrefFor(g.game.slug, 'all') },
-    h('div', { class: 'game-head' }, h('h2', null, g.game.name), pill(g.game.status, g.game.status_label)),
+    h('div', { class: 'game-head' }, h('h2', null, g.game.name), h('span', { class: 'game-flags' },
+      n > 0 && tag(`${n} ${n === 1 ? 'regression' : 'regressions'}`, critical ? 'bad' : 'warn', critical ? 'cross' : 'alert'), pill(g.game.status, g.game.status_label))),
     h('div', { class: 'plats' }, ['ios', 'android'].map((p) => h('span', { class: 'plat' }, p === 'ios' ? 'iOS' : 'Android', pill(g.game.platforms[p].status, g.game.platforms[p].label, 'quiet')))),
     g.has_data
       ? [h('dl', { class: 'mini' }, g.kpis.map((k) => h('div', null, h('dt', null, k.label), h('dd', null, k.value == null ? '—' : kpiValue(k), k.delta && k.delta.dir !== 0 && k.delta.unit !== 'new' && h('span', { class: `mini-delta delta-${k.delta.good ? 'good' : 'bad'}` }, icon(k.delta.dir > 0 ? 'up' : 'down'), deltaText(k.delta)))))), revenue?.spark && sparkline(revenue.spark, SERIES[index % SERIES.length])]
@@ -623,6 +631,7 @@ function gameCard(g, days, index) {
 function overviewView(o) {
   const c = o.revenue_by_game, color = (slug) => SERIES[Math.max(0, o.nav.findIndex((g) => g.slug === slug)) % SERIES.length];
   return [
+    overviewAlertsPanel(o.games, kit),
     withMd(h('div', { class: 'kpis kpis-4' }, o.totals.map((k) => kpiCard(k, o.days))), () => blocks('## Totals', kpisMd(o.totals, o.days))),
     h('div', { class: 'grid' }, panel({
       title: 'Daily revenue by game', source: 'RevenueCat', wide: true, empty: c.empty, items: c.series?.map((s) => ({ label: s.label, color: color(s.slug) })),
@@ -637,7 +646,7 @@ function overviewView(o) {
         h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Game'), o.sources.map((s) => h('th', { scope: 'col' }, s.label)))),
         h('tbody', null, o.games.map((g) => h('tr', null, h('th', { scope: 'row' }, g.game.name), g.sync.map((s) => h('td', { class: `sync-${s.state}`, title: s.message || null }, h('span', { class: 'cell' }, icon(SYNC_ICON[s.state]), s.word), h('span', { class: 'cell-when' }, s.last_ok ? h('time', { datetime: s.last_ok, title: moment(s.last_ok) }, ago(s.last_ok)) : ''))))))))),
     () => blocks('## Source sync health', mdTable(['Game', ...o.sources.map((s) => s.label)], o.games.map((g) => [g.game.name, ...g.sync.map((s) => (s.last_ok ? `${s.word}, ${ago(s.last_ok)}` : s.word))])))),
-  ];
+  ].filter(Boolean);
 }
 
 // ---------------------------------------------------------------------------
@@ -655,6 +664,8 @@ function readHash() {
   state.view = m?.[1] || 'overview';
   if (RANGES.some(([id]) => id === q.get('range'))) state.range = q.get('range');
   state.platform = state.view !== 'overview' && PLATFORMS.some(([id]) => id === q.get('platform')) ? q.get('platform') : 'all';
+  // A notification's link (?focus=diagnostics) lands on the regressions, or the diagnostics when none are left.
+  state.focus = state.view !== 'overview' && q.get('focus') === 'diagnostics' ? 'diagnostics' : null;
 }
 
 const header = h('header', { class: 'top' }), toolbar = h('div', { class: 'toolbar' }), main = h('main', { class: 'main', id: 'main' });
@@ -668,7 +679,10 @@ function paintChrome() {
   header.replaceChildren(
     h('div', { class: 'brand' }, icon('wave', 'logo'), 'Abyssol'),
     h('nav', { class: 'tabs', 'aria-label': 'Games' }, tab('overview', 'Overview'), state.nav.map((g) => tab(g.slug, g.name, { status: g.status, label: g.status_label }))),
-    h('button', { class: 'ghost bell', type: 'button', 'aria-label': 'Notifications', title: 'Notifications', onclick: () => openNotifications({ h, icon }) }, icon('bell')),
+    (() => {
+      const critical = alertsOf(state.data?.body).some((a) => a.severity === 'critical');
+      return h('button', { class: `ghost bell${critical ? ' has-alert' : ''}`, type: 'button', 'aria-label': critical ? 'Notifications (a critical regression is open)' : 'Notifications', title: critical ? 'Notifications · a critical regression is open' : 'Notifications', onclick: () => openNotifications({ h, icon }) }, icon('bell'));
+    })(),
     h('button', { class: 'ghost', type: 'button', onclick: signOut }, 'Sign out'));
 
   const game = state.view !== 'overview' && state.nav.find((g) => g.slug === state.view);
@@ -682,23 +696,45 @@ function paintChrome() {
       shown && !state.loading && info('These numbers', fact('Days are', shown.clock?.name || 'UTC'), fact('Read at', moment(shown.generated_at)),
         say('The page reads again every ten minutes while it is in front. The sources are pulled hourly, the stores twice a day.')),
       shown && h('button', { class: 'ghost', type: 'button', title: 'Copy everything on this page as Markdown', onclick: copyPage }, 'Copy'),
+      shown && (alertsOf(shown).length || shown.extras?.diagnostics) && h('button', { class: 'ghost', type: 'button', title: 'Copy the regressions and diagnostics as Markdown', onclick: copyDigest }, 'Copy digest'),
       h('button', { class: 'ghost', type: 'button', onclick: () => load(), disabled: state.loading }, 'Refresh')),
   ].filter(Boolean));
   if (openInfo && !openInfo.btn.isConnected) closeInfo();
 }
 
-/** Copies the page as Markdown, and says so on the button for a moment. */
+/**
+ * The title and the range and read-at lines that head what the Copy buttons put on the clipboard. All of it from the
+ * body being copied, never the route: while the next page loads (or after it failed) the route is already the new
+ * one and the body still the old.
+ */
+function copyHead(body) {
+  const overview = Array.isArray(body.games);
+  const range = { '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days' }[body.range] || body.range || '';
+  const title = overview ? 'Abyssol overview' : body.game?.name || body.game?.slug || 'Game';
+  const plat = PLATFORMS.find(([id]) => id === body.platform)?.[1];
+  const lines = [`**Range:** ${range}${!overview && plat ? ` · **Platform:** ${plat}` : ''}`,
+    body.generated_at && `**Read at:** ${moment(body.generated_at)}${body.clock?.name ? ` · **Days are:** ${body.clock.name}` : ''}`];
+  return { title, lines };
+}
+/** Says on a Copy button for a moment whether it worked. */
+function copied(btn, ok, word) {
+  btn.textContent = ok ? 'Copied' : 'Copy failed';
+  clearTimeout(btn.reset); btn.reset = setTimeout(() => { if (btn.isConnected) btn.textContent = word; }, 1600);
+}
+
+/** Copies the page as Markdown. */
 async function copyPage(e) {
   const btn = e.currentTarget, body = state.data?.body;
   if (!body) return;
-  const game = state.nav.find((g) => g.slug === state.view);
-  const range = { '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days' }[state.range];
-  const title = state.view === 'overview' ? 'Abyssol overview' : game?.name || body.game?.name || state.view;
-  const lines = [`**Range:** ${range}${state.view !== 'overview' ? ` · **Platform:** ${PLATFORMS.find(([id]) => id === state.platform)[1]}` : ''}`,
-    body.generated_at && `**Read at:** ${moment(body.generated_at)}${body.clock?.name ? ` · **Days are:** ${body.clock.name}` : ''}`];
-  const ok = await copyText(pageMarkdown(main, title, lines));
-  btn.textContent = ok ? 'Copied' : 'Copy failed';
-  clearTimeout(btn.reset); btn.reset = setTimeout(() => { if (btn.isConnected) btn.textContent = 'Copy'; }, 1600);
+  const { title, lines } = copyHead(body);
+  copied(btn, await copyText(pageMarkdown(main, title, lines)), 'Copy');
+}
+
+/** Copies the regressions and the diagnostics as Markdown, from the body alone: no panel needs to be on screen. */
+async function copyDigest(e) {
+  const btn = e.currentTarget, body = state.data?.body;
+  if (!body) return;
+  copied(btn, await copyText(digestMd(body, copyHead(body))), 'Copy digest');
 }
 
 function paintMain() {
@@ -733,6 +769,11 @@ async function load() {
   }
   state.loading = false;
   paintChrome(); paintMain();
+  if (state.focus && state.data?.view === state.view && !state.error) {
+    state.focus = null;
+    const top = document.getElementById('alerts');
+    if (top) top.scrollIntoView({ block: 'start' }); else showDiagnostics();
+  }
 }
 
 function showApp() {

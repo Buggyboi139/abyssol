@@ -7,10 +7,11 @@ import nodeCrypto from 'node:crypto';
 import ece from 'http_ece';
 import { makeDb, dbFetch, rpc, LOCAL_KEY } from '../scripts/localdb.mjs';
 import { hashPassword } from '../server/auth.js';
-import { encrypt, vapidHeader, makeVapidKeys, fromB64u, b64u, vapidOf } from '../server/webpush.js';
+import { encrypt, vapidHeader, makeVapidKeys, fromB64u, b64u, vapidOf, pushHostOk } from '../server/webpush.js';
 import { messages } from '../server/notify.js';
 import { sync } from '../sync/run.mjs';
 import { loadGames } from '../sync/lib/config.mjs';
+import { fixtureGames } from './games.mjs';
 import { mockFetch, mockEnv, mockGameDb, mockGames } from '../sync/mock/fetch.mjs';
 import { pages } from './pages.mjs';
 
@@ -35,6 +36,7 @@ beforeAll(async () => {
     DASHBOARD_USERNAME: 'Owner', DASHBOARD_PASSWORD: await hashPassword('correct horse battery staple', 1000),
     REVENUECAT_WEBHOOK_AUTH: 'webhook-secret-for-tests',
     VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'https://dash.test',
+    PUSH_HOSTS: 'push.test',
   };
   vapid = vapidOf(env);
   // The database is the local one; the push service is a stand-in that keeps what it's sent.
@@ -70,14 +72,19 @@ test('the push API needs a session, takes a good subscription, and sends a test 
   expect((await call('/api/push')).status).toBe(401);
   const off = await (await call('/api/push?endpoint=', { headers: { cookie } })).json();
   expect(off).toMatchObject({ configured: true, publicKey: env.VAPID_PUBLIC_KEY, device: null });
-  expect(off.kinds.map((k) => k.id)).toEqual(['players', 'downloads', 'sales', 'reviews', 'sync']);
+  expect(off.kinds.map((k) => k.id)).toEqual(['players', 'downloads', 'sales', 'reviews', 'sync', 'alerts']);
 
   const b = browser('phone');
   const post = (body, headers = {}) => call('/api/push', { method: 'POST', headers: { cookie, ...headers }, body });
   expect((await post({ subscription: { ...b.sub, endpoint: 'http://push.test/x' } })).status).toBe(400);
+  // Only a browser's push service is kept: anywhere else would be a place the server and the sync send to.
+  for (const endpoint of ['https://169.254.169.254/latest/meta-data', 'https://example.com/x', 'https://fcm.googleapis.com.evil.test/x', 'https://push.test:8443/x']) {
+    expect((await post({ subscription: { ...b.sub, endpoint } })).status).toBe(400);
+  }
   expect((await post({ subscription: { ...b.sub, keys: {} } })).status).toBe(400);
   expect((await post({ subscription: b.sub }, { origin: 'https://evil.test' })).status).toBe(403);
-  expect(await (await post({ subscription: b.sub, device: 'Android · app' })).json()).toEqual({ ok: true, device: { kinds: ['downloads', 'players', 'reviews', 'sales', 'sync'] } });
+  // A new device with no kinds given gets every kind the database knows, regressions (alerts) included.
+  expect(await (await post({ subscription: b.sub, device: 'Android · app' })).json()).toEqual({ ok: true, device: { kinds: ['alerts', 'downloads', 'players', 'reviews', 'sales', 'sync'] } });
   // Kinds it doesn't know are dropped; null keeps what it had.
   expect((await (await post({ subscription: b.sub, kinds: ['sales', 'downloads', 'nonsense'] })).json()).device.kinds).toEqual(['downloads', 'sales']);
   expect((await (await post({ subscription: b.sub, kinds: null })).json()).device.kinds).toEqual(['downloads', 'sales']);
@@ -180,7 +187,7 @@ test('a bad App Store read is a sync problem and never makes ratings look new', 
     const zero = mode === 'zero' || (mode !== 'good' && cc !== 'us' && cc !== 'ca');
     return Response.json({ resultCount: 1, results: [{ trackId: 6820164397, version: '1.3.9', userRatingCount: zero ? 0 : n, userRatingCountForCurrentVersion: zero ? 0 : n, averageUserRating: zero ? 0 : avg }] });
   };
-  const g = loadGames().filter((x) => x.slug === 'pearl-tide').map((x) => ({ ...x, storefronts: ['us', 'ca', 'gb'], search_terms: [] }));
+  const g = fixtureGames().filter((x) => x.slug === 'pearl-tide').map((x) => ({ ...x, storefronts: ['us', 'ca', 'gb'], search_terms: [] }));
   const run = async (m) => {
     mode = m;
     const r = await sync({ what: 'listing', games: g, env, fetchImpl: dbFetch(pg, DB, apple), pause: 0, now: Date.parse('2026-11-28T20:00:00Z') });
@@ -247,7 +254,7 @@ test('a sale reaches the phone from the webhook within the request, named, and o
 test('the hourly sync tells the phone what it brought in, and a push service that is down never fails the sync', async () => {
   const phone = browser('sync-phone');
   await rpc(pg, 'dashboard_push_subscribe', { p_endpoint: phone.sub.endpoint, p_p256dh: phone.sub.keys.p256dh, p_auth: phone.sub.keys.auth });
-  const g = mockGames(loadGames()), fake = mockFetch();
+  const g = mockGames(fixtureGames()), fake = mockFetch();
   const run = (days) => sync({ what: 'hourly', games: g, days, env: { ...mockEnv(g), ...env }, fetchImpl: dbFetch(pg, DB, (u, o) => (String(u).startsWith(PUSH) ? globalThis.fetch(u, o) : fake(u, o))), queryGameDb: mockGameDb, pause: 0 });
   await run(3);
   await rpc(pg, 'dashboard_push_changes');
@@ -266,4 +273,10 @@ test('the hourly sync tells the phone what it brought in, and a push service tha
   expect(down.pushed.failed).toBeGreaterThan(0);
   expect(await rpc(pg, 'dashboard_push_device', { p_endpoint: phone.sub.endpoint })).not.toBeNull(); // kept: one bad round isn't the end
   answer = 201;
+});
+
+test('the push services the browsers use are known by host, and nothing else is', () => {
+  for (const ok of ['https://fcm.googleapis.com/fcm/send/abc', 'https://web.push.apple.com/QaB', 'https://updates.push.services.mozilla.com/wpush/v2/x', 'https://wns2-by3p.notify.windows.com/w/?token=x']) expect([ok, pushHostOk(ok)]).toEqual([ok, true]);
+  for (const bad of ['http://fcm.googleapis.com/x', 'https://evilfcm.googleapis.com.test/x', 'https://user:pw@fcm.googleapis.com/x', 'https://localhost/x', 'not a url']) expect([bad, pushHostOk(bad)]).toEqual([bad, false]);
+  expect(pushHostOk('https://push.test/x', { PUSH_HOSTS: 'push.test' })).toBe(true);
 });

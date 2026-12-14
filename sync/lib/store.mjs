@@ -5,7 +5,7 @@ import { request } from './util.mjs';
 export class Store {
   constructor({ url, key, dryRun = false, fetchImpl = fetch }) {
     this.url = String(url || '').replace(/\/+$/, ''); this.key = key; this.dryRun = dryRun; this.fetch = fetchImpl;
-    this.kept = { daily: [], hourly: [], runs: [], games: [], facts: [] };
+    this.kept = { daily: [], hourly: [], runs: [], games: [], facts: [], diagnostics: [] };
     if (!dryRun && (!this.url || !this.key)) throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required (or pass --dry-run)');
   }
 
@@ -40,6 +40,13 @@ export class Store {
     this.kept.facts.push(...facts);
     if (this.dryRun || !facts.length) return facts.length;
     return this.rpc('dashboard_upsert_facts', { p_facts: facts });
+  }
+
+  /** Windowed diagnostics: [{game_slug, section, window_days, day, value}], each replacing that day's row. */
+  async writeDiagnostics(rows) {
+    this.kept.diagnostics.push(...rows);
+    if (this.dryRun || !rows.length) return rows.length;
+    return this.rpc('dashboard_upsert_diagnostics', { p_rows: rows });
   }
 
   /** The value kept under a game's fact key, or null (also in a dry run with no database). */

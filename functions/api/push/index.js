@@ -4,7 +4,7 @@
 //   DELETE {endpoint}        turn off
 import { db } from '../../../server/db.js';
 import { json, ApiError } from '../../../server/http.js';
-import { vapidOf } from '../../../server/webpush.js';
+import { vapidOf, pushHostOk } from '../../../server/webpush.js';
 import { KINDS } from '../../../server/notify.js';
 
 const ENDPOINT = /^https:\/\/[^\s/]+\/\S{1,1800}$/, KEY = /^[A-Za-z0-9_-]{16,120}$/;
@@ -24,7 +24,8 @@ export async function onRequestGet({ request, env }) {
 export async function onRequestPost({ request, env }) {
   if (!vapidOf(env)) throw new ApiError(503, 'push_not_configured');
   const b = await bodyOf(request), s = b?.subscription;
-  if (!s || !ENDPOINT.test(s.endpoint || '') || !KEY.test(s.keys?.p256dh || '') || !KEY.test(s.keys?.auth || '')) throw new ApiError(400, 'bad_subscription');
+  // Only a browser's push service is kept: the sync and the server send to every endpoint kept here.
+  if (!s || !ENDPOINT.test(s.endpoint || '') || !pushHostOk(s.endpoint, env) || !KEY.test(s.keys?.p256dh || '') || !KEY.test(s.keys?.auth || '')) throw new ApiError(400, 'bad_subscription');
   const device = await db(env).rpc('dashboard_push_subscribe', {
     p_endpoint: s.endpoint, p_p256dh: s.keys.p256dh, p_auth: s.keys.auth,
     p_kinds: kindsOf(b.kinds), p_device: typeof b.device === 'string' ? b.device.slice(0, 80) : null,

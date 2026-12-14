@@ -8,6 +8,7 @@ import { cohortChart } from '../server/cohorts.js';
 import { saleOf } from '../functions/api/webhooks/revenuecat.js';
 import { sync } from '../sync/run.mjs';
 import { loadGames } from '../sync/lib/config.mjs';
+import { fixtureGames } from './games.mjs';
 import { RANGES as SYNC_RANGES } from '../sync/lib/util.mjs';
 import { run as revenuecatRun } from '../sync/sources/revenuecat.mjs';
 import { mockFetch, mockEnv, mockGameDb, mockGames, mockDay } from '../sync/mock/fetch.mjs';
@@ -33,7 +34,7 @@ beforeAll(async () => {
 });
 
 const mockSync = (opts = {}) => {
-  const games = mockGames(loadGames()), fake = mockFetch();
+  const games = mockGames(fixtureGames()), fake = mockFetch();
   return sync({ what: 'all', games, days: 70, env: { ...mockEnv(games), SUPABASE_URL: DB, SUPABASE_SERVICE_ROLE_KEY: LOCAL_KEY }, fetchImpl: dbFetch(pg, DB, fake), queryGameDb: mockGameDb, pause: 0, ...opts });
 };
 
@@ -238,7 +239,7 @@ test('today, the listing, ranks, downloads, stories and benchmarks come on one c
   expect(l.reviews.length).toBe(l.reviews_total);
 
   // A rank a search term, in the order config/games.json lists them.
-  const terms = loadGames().find((g) => g.slug === 'pearl-tide').search_terms;
+  const terms = fixtureGames().find((g) => g.slug === 'pearl-tide').search_terms;
   expect(pt.charts.ranks.series.map((s) => s.term)).toEqual(terms);
   for (const s of pt.charts.ranks.series) { expect(s.now).toBeGreaterThan(0); expect(s.values.at(-1)).toBe(s.now); }
 
@@ -809,7 +810,7 @@ test('with nothing configured the API fails closed', async () => {
 });
 
 test('search keywords track the top 10 and report up/down rank movement from the prior day', () => {
-  const games = loadGames();
+  const games = fixtureGames();
   expect(games.find((g) => g.slug === 'pearl-tide').search_terms.length).toBe(10);
   expect(games.find((g) => g.slug === 'chillwater-lake').search_terms.length).toBe(10);
 

@@ -6,6 +6,9 @@ import config from '../config/games.json';
 import bench from '../config/benchmarks.json';
 import { dayIn, zoneName } from './zone.js';
 import { cohortChart, keptIn, keptAll } from './cohorts.js';
+import { change } from './change.js';
+import { buildDiagnostics, hasSection, hasPlatform } from './diagnostics.js';
+import { evaluate } from './alerts.js';
 
 export const ZONE = config.timezone || 'UTC';
 
@@ -33,19 +36,7 @@ export function rangeDates(range, now = Date.now(), zone = ZONE) {
   return { n, from: addDays(to, -(n - 1)), to };
 }
 
-/**
- * The change from the period before. A count changes by a percentage, a rate by
- * percentage points. `good` says whether the direction is the one you want.
- */
-export function change(cur, prev, ok = true, { pp = false, upGood = true } = {}) {
-  if (cur == null || prev == null || !ok) return null;
-  let value;
-  if (pp) value = (cur - prev) * 100;
-  else if (prev === 0) return cur === 0 ? { value: 0, unit: 'pct', dir: 0, good: null } : { value: null, unit: 'new', dir: 1, good: upGood };
-  else value = ((cur - prev) / Math.abs(prev)) * 100;
-  const dir = Math.abs(value) < 0.05 ? 0 : value > 0 ? 1 : -1;
-  return { value, unit: pp ? 'pp' : 'pct', dir, good: dir === 0 ? null : (dir > 0) === upGood };
-}
+export { change };
 
 /** One badge per source: how its last sync went, and exactly when it last succeeded. */
 export function syncBadges(raw, now = Date.now()) {
@@ -79,7 +70,7 @@ const PLATFORM_WORD = { ios: 'iOS', android: 'Android' };
 const STABILITY_RULE = 'Unclean exits over sessions, from PostHog. The crash rate is App Store crashes over sessions, or Google Play\'s user-perceived crash rate. Lower is better.';
 
 /** The view of one game on one platform over one range. */
-export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
+export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = null } = {}) {
   const g = raw.game, platform = PLATFORMS.includes(raw.platform) ? raw.platform : 'all';
   const from = raw.from, to = raw.to, days = dates(from, to), n = days.length;
   const game = gameInfo(g), zone = g.config?.timezone || ZONE;
@@ -474,12 +465,28 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
   tile('google.rating_total', 'Rating', 'last', 'rating', 'Google Play');
   tile('google.reviews_7d', 'Reviews, last 7 days', 'last', 'int', 'Google Play');
   tile('posthog.app_errors', 'App errors', 'sum', 'int', 'PostHog');
+  // The diagnostics snapshots (server/diagnostics.js): percentiles and each player once, where the daily rows can only
+  // give a mean and player-days. Where a snapshot has a section, its panel replaces the rough tile below.
+  const live = ['ios', 'android'].filter((p) => game.platforms[p].status === 'live');
+  // A view that isn't live has no panels for them, unless a forced sync wrote a snapshot of its own anyway: a platform
+  // in review never shows the live platform's figures under its name.
+  // `diagnostics` is dashboard_diagnostics's answer, null where there is none to read, or {unavailable} when the read failed.
+  const unreadable = !!diagnostics?.unavailable, snap = unreadable ? null : diagnostics;
+  extras.diagnostics = state === 'live' || (hasSection(snap) && (platform === 'all' || hasPlatform(snap, platform))) ? buildDiagnostics(snap, { platform, live: live.length ? live : ['ios', 'android'], why, unavailable: unreadable }) : null;
+  // The page judges with what the push keeps firing (alerts.state), so a rule between its clear and fire thresholds
+  // reads the same on the page as on the phone.
+  const firing = raw.facts?.['alerts.state']?.value?.firing;
+  const alerts = live.length && hasSection(snap) ? evaluate(snap, { live, state: firing && typeof firing === 'object' ? firing : {} }) : [];
+  // Whether the regressions were checked at all, so "none" is never said when they couldn't be.
+  const alertsStatus = !live.length ? 'not_live' : unreadable ? 'unavailable' : hasSection(snap) ? 'ok' : 'no_snapshot';
+  const diagLoad = !!extras.diagnostics && !extras.diagnostics.load.empty, diagGfx = !!extras.diagnostics && !extras.diagnostics.gfx.empty;
   const loads = T('posthog.loads');
-  if (loads?.sum > 0) more.push({ label: 'Average load time', value: (T('posthog.load_secs')?.sum || 0) / loads.sum, format: 'secs', source: 'PostHog' });
+  if (loads?.sum > 0 && !diagLoad) more.push({ label: 'Average load time', value: (T('posthog.load_secs')?.sum || 0) / loads.sum, format: 'secs', source: 'PostHog' });
   // Session length, from the posthog.sessions fact: a median can't be added up from days, so the sync works both out for each range.
   const sess = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
   if (sess?.sessions > 0) more.push({ label: 'Average session', value: sess.avg_secs, format: 'mins', source: 'PostHog' }, { label: 'Median session', value: sess.median_secs, format: 'mins', source: 'PostHog' });
-  if (seen('posthog.dau')) { tile('posthog.context_lost', 'Lost graphics context', 'sum', 'int', 'PostHog'); tile('posthog.gfx_lite', 'Fell back to lite graphics', 'sum', 'int', 'PostHog'); }
+  // gfx_lite is a player a day, so a player on Lite for three days counts three times: player-days, not players.
+  if (seen('posthog.dau') && !diagGfx) { tile('posthog.context_lost', 'Lost graphics context', 'sum', 'int', 'PostHog'); tile('posthog.gfx_lite', 'Lite graphics, player-days', 'sum', 'int', 'PostHog'); }
   extras.more = more.length ? more : null;
 
   // ---- The store listing: rating, versions, written reviews ----
@@ -815,14 +822,14 @@ export function buildGame(raw, { range = '30d', now = Date.now() } = {}) {
   return {
     game, range, platform, from, to, days: n, state, state_label: STATE_WORD[state] || 'Pre-launch',
     clock: { zone, name: zoneName(zone, now) }, today,
-    has_data: Object.keys(totals).length > 0, kpis, charts, extras, sync,
+    has_data: Object.keys(totals).length > 0, kpis, charts, extras, alerts, alerts_status: alertsStatus, sync,
     nav: (raw.nav || []).map(gameInfo), generated_at: new Date(now).toISOString(),
   };
 }
 
 /** Every game side by side, and the portfolio's totals. */
-export function buildOverview(raw, { range = '30d', now = Date.now() } = {}) {
-  const views = (raw.games || []).filter(Boolean).map((g) => buildGame(g, { range, now }));
+export function buildOverview(raw, { range = '30d', now = Date.now(), diagnostics = {} } = {}) {
+  const views = (raw.games || []).filter(Boolean).map((g) => buildGame(g, { range, now, diagnostics: diagnostics?.[g.game?.slug] || null }));
   const fullDays = dates(raw.from, raw.to);
   const earliest = views.map((v) => v.charts.revenue?.dates?.[0] || v.charts.players?.dates?.[0]).filter(Boolean).sort()[0];
   const days = earliest && earliest > raw.from && earliest <= raw.to ? dates(earliest, raw.to) : fullDays;
@@ -855,7 +862,7 @@ export function buildOverview(raw, { range = '30d', now = Date.now() } = {}) {
     revenue_by_game: withRevenue.length
       ? { dates: days, series: withRevenue.map((v) => ({ slug: v.game.slug, label: v.game.name, values: align(v.charts.revenue.dates, v.charts.revenue.revenue) })), quiet: withRevenue.some((v) => v.kpis[0].value > 0) ? null : 'No sales in this range' }
       : { empty: { kind: 'none', badge: 'No live data yet', text: '' } },
-    games: views.map((v) => ({ game: v.game, state: v.state, state_label: v.state_label, has_data: v.has_data, kpis: v.kpis.map((k) => ({ ...k, spark: k.id === 'revenue' ? k.spark : null })), sync: v.sync })),
+    games: views.map((v) => ({ game: v.game, state: v.state, state_label: v.state_label, has_data: v.has_data, kpis: v.kpis.map((k) => ({ ...k, spark: k.id === 'revenue' ? k.spark : null })), alerts: v.alerts, alerts_status: v.alerts_status, sync: v.sync })),
     nav: views.map((v) => v.game), sources: SOURCES, generated_at: new Date(now).toISOString(),
   };
 }

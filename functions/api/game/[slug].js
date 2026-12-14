@@ -1,5 +1,6 @@
-// GET /api/game/:slug?range=7d|30d|90d&platform=all|ios|android: one game.
-import { db } from '../../../server/db.js';
+// GET /api/game/:slug?range=7d|30d|90d&platform=all|ios|android: one game, with its diagnostics (the 14-day
+// snapshots) and the regressions they show. Without the snapshots the page still answers, with empty panels.
+import { db, diagnosticsOf } from '../../../server/db.js';
 import { json } from '../../../server/http.js';
 import { RANGES, PLATFORMS, rangeDates, buildGame } from '../../../server/metrics.js';
 
@@ -10,7 +11,11 @@ export async function onRequestGet({ request, env, params }) {
   const range = RANGES[q.get('range')] ? q.get('range') : '30d';
   const platform = PLATFORMS.includes(q.get('platform')) ? q.get('platform') : 'all';
   const { from, to } = rangeDates(range);
-  const raw = await db(env).rpc('dashboard_game', { p_slug: slug, p_platform: platform, p_from: from, p_to: to });
+  const store = db(env);
+  const [raw, diagnostics] = await Promise.all([
+    store.rpc('dashboard_game', { p_slug: slug, p_platform: platform, p_from: from, p_to: to }),
+    diagnosticsOf(store, slug),
+  ]);
   if (!raw) return json({ error: 'not_found' }, 404);
-  return json(buildGame(raw, { range }));
+  return json(buildGame(raw, { range, diagnostics }));
 }

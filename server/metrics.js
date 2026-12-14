@@ -501,7 +501,10 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   // Session length, from the posthog.sessions fact: a median can't be added up from days, so the sync works both out for each range.
   const sess = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
   extras.sessions = sess || null;
-  extras.unique = raw.facts?.['posthog.players']?.value?.ranges?.[range]?.[platform] ?? null;
+  const active = raw.facts?.['posthog.players']?.value;
+  const coverage = active?.coverage?.[range]?.[platform];
+  extras.unique = active?.today === to ? active.ranges?.[range]?.[platform] ?? null : null;
+  extras.uniqueCoverage = coverage && active.today === to ? { ...coverage, as_of: active.as_of, zone: active.zone } : null;
   if (sess?.sessions > 0) more.push({ label: 'Average session', value: sess.avg_secs, format: 'mins', source: 'PostHog' }, { label: 'Median session', value: sess.median_secs, format: 'mins', source: 'PostHog' });
   // gfx_lite is a player a day, so a player on Lite for three days counts three times: player-days, not players.
   if (seen('posthog.dau') && !diagGfx) { tile('posthog.context_lost', 'Lost graphics context', 'sum', 'int', 'PostHog'); tile('posthog.gfx_lite', 'Lite graphics, player-days', 'sum', 'int', 'PostHog'); }

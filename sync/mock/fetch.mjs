@@ -190,25 +190,28 @@ function posthog(u, body, today, now = Date.now()) {
     // Play time a day: about seven minutes a session.
     return out(['day', 'platform', 'secs'], dateRange(found[2], addDays(found[1], -1)).flatMap((d) => plats.map((p) => [d, p, Math.round(mockDay(game, p, d).sessions * 420)])));
   }
-  if (q.includes('uniq(distinct_id) as players')) {
-    // Different players in the range: the window's new players and the last day's actives, each once.
-    const n = (p) => dateRange(found[0], today).reduce((a, d) => a + mockDay(game, p, d).newUsers, 0) + mockDay(game, p, today).dau;
-    return out(['p', 'players'], [['ios', n('ios')], ['android', n('android')], ['all', n('ios') + n('android')]]);
-  }
   if (q.includes('as gfx_level')) {
     // Each player once: the window's new players, at the level they settled on.
     const rows = [];
     for (const p of plats) GFX.forEach((share, i) => { const n = dateRange(found[0], today).reduce((a, d) => a + Math.round(mockDay(game, p, d).newUsers * share), 0); if (n) rows.push([p, `Gfx:Level:${i + 1}`, n]); });
     return out(['platform', 'gfx_level', 'players'], rows);
   }
-  if (q.includes('argMax(')) {
+  if (q.includes('argMax(') && !q.includes(' as d0,')) {
     return out(['distinct_id', 'first', 'last', 'platform', 'version', 'country'], Array.from({ length: 9 }, (_, i) => { const p = i % 4 === 3 ? 'android' : 'ios', last = Date.now() - i * 47 * 60000; return [`u-${game}-${i}`, stamp(i % 3 ? last - 9 * DAYMS : last - 26 * 60000), stamp(last), p, '1.3.7', i % 2 ? 'US' : 'CA']; }));
   }
-  if (q.includes('distinct_id, event, count()')) {
+  if (q.startsWith('/* stories */')) {
     const rows = [];
     for (let i = 0; i < 9; i++) {
-      const id = `u-${game}-${i}`, add = (event, n = 1, total = 0, chapters = []) => rows.push([id, event, n, total, total, chapters]);
-      add('Load:Ready', 1, 4 + i * 2.5); if (i % 3) add(4 + i >= 5 ? 'Session:Open:5plus' : `Session:Open:${4 + i}`, 1, 4 + i >= 5 ? 4 + i : 0); else add('Session:Open:1'); add('Device:Screen:390x844_3'); add('Area:House', 2, 300 + i * 40); add('Area:Sea', 3, 500 + i * 90);
+      const id = `u-${game}-${i}`;
+      let t = now - (i * 47 + 35) * 60000;
+      const add = (event, n = 1, total = 0, chapters = []) => {
+        for (let j = 0; j < n; j++) {
+          t += event.startsWith('Area:') ? total / n * 1000 : 1000;
+          rows.push([id, event, stamp(t), 'session-' + i, total / n, chapters[j] || '']);
+        }
+      };
+      add('Load:Ready', 1, 4 + i * 2.5); if (i % 3) add(4 + i >= 5 ? 'Session:Open:5plus' : `Session:Open:${4 + i}`, 1, 4 + i >= 5 ? 4 + i : 0); else add('Session:Open:1'); add('Device:Screen:390x844_3'); if (i === 0) add('FTUE:Start:Sea');
+      else { add('Area:House', 2, 300 + i * 40); add('Area:Sea', 3, 500 + i * 90); }
       if (i % 3 === 0) for (const s of FTUE.slice(0, 6 + i)) add(`FTUE:${s}`);
       if (i % 2) { add('Quest:Offer:net', 2); add('Quest:Accept:net', 1); add('Quest:Done:net', 1); }
       if (i === 1) { add('Shop:Open:hud'); add('Store:Tap:pearls.handful'); add('Store:Cancel:pearls.handful'); }
@@ -217,7 +220,7 @@ function posthog(u, body, today, now = Date.now()) {
       if (i === 5) add('Store:Bought:pearls.pouch');
       if (i === 7) { add('Chapter:Start', 2, 0, ['1', '2']); add('Chapter:Complete', 1, 0, ['1']); add('Store:Open', 1, 40); add('Store:Buy:coins.small'); }
     }
-    return out(['distinct_id', 'event', 'n', 'total', 'most', 'chapters'], rows);
+    return out(['distinct_id', 'event', 'ts', 'sid', 'amount', 'chapter'], rows);
   }
   if (q.includes('toStartOfHour(first)')) {
     const rows = [], t0 = Math.floor(Date.now() / 3600000) * 3600000;
@@ -229,7 +232,7 @@ function posthog(u, body, today, now = Date.now()) {
     for (let h = 47; h >= 0; h--) for (const p of plats) { const t = new Date(t0 - h * 3600000).toISOString(); const n = Math.round(int(game + p + t, 2, 14) * (p === 'ios' ? 1 : 0.3)); if (n) rows.push([t.slice(0, 19).replace('T', ' '), p, n, n * 23]); }
     return out(['hour', 'platform', 'users', 'n'], rows);
   }
-  if (q.includes(' as d0,')) {
+  if (q.includes(' as d0,') || q.startsWith('/* active check */')) {
     // Exact-day cohorts: a player a row, with the days they were seen. Returns land on scattered days, never every day;
     // one player started before PostHog (no first-launch event) and one is an emulator.
     const rows = [], day = (d) => `${d}`;
@@ -242,7 +245,16 @@ function posthog(u, body, today, now = Date.now()) {
       }
     }
     rows.push([`old-${game}`, 0, null, null, null, 'ios', 'iOS', '', '', [today]]);
-    return out(['id', 'f', 't0', 'd0', 'v', 'plat', 'os', 'ua', 'city', 'days'], rows);
+    if (q.startsWith('/* active check */')) {
+      const start = addDays(today, -6);
+      return out(['platform', 'players'], plats.map(p => [p,
+        rows.filter(r => r[5] === p && r[9].at(-1) >= start && !r[7].includes('sdk_gphone') && !q.includes("'" + r[0] + "'")).length]));
+    }
+    return out(['id', 'f', 't0', 'd0', 'v', 'plat', 'os', 'ua', 'city', 'days', 'last_ios', 'last_android'],
+      rows.map(row => {
+        const last = stamp(Math.min(now - 1000, Date.parse(row[9].at(-1) + 'T18:00:00Z')));
+        return [...row, row[5] === 'ios' ? last : null, row[5] === 'android' ? last : null];
+      }));
   }
   if (q.includes('groupUniqArray')) {
     const rows = [];

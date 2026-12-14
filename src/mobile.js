@@ -1,5 +1,7 @@
 import './mobile.css';
 import shell from './mobile.html?raw';
+import { slugs, reportPages } from './routes.js';
+import { mobileReports } from './mobile-reports.js';
 import glyphs from './icons.js';
 import { api, explain, Unauthorized } from './api.js';
 import { exportReport } from './report.js';
@@ -13,8 +15,8 @@ const escape = (text) =>
     .replaceAll("'", '&#39;');
 // Only render escaped telemetry. Keep the original response intact for Markdown.
 const safe = (body) => JSON.parse(JSON.stringify(body, (_, value) => (typeof value === 'string' ? escape(value) : value)));
-const slugs = ['pearl-tide', 'chillwater-lake'];
-export function mobile(root, { slug, platform, days, notify, signOut, expired }) {
+
+export function mobile(root, { slug, platform, days, page = 'home', notify, signOut, expired }) {
   root.innerHTML = shell;
   document.documentElement.classList.add('portable');
   let data,
@@ -55,7 +57,12 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
     spend: 'Buyer metrics',
     funnel: 'First five minutes',
     products: 'In-game store',
-    devices: 'Devices & graphics',
+    checkout: 'Checkout details',
+    breakdown: 'Device & version',
+    diagnostics: 'Diagnostics',
+    loads: 'Load time',
+    graphics: 'Graphics health',
+    portfolio: 'Portfolio report',
     listing: 'Ratings & search',
     play: 'Sessions',
     channel: 'Traffic sources',
@@ -72,7 +79,12 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
     spend: 'money',
     funnel: 'people',
     products: 'money',
-    devices: 'quality',
+    checkout: 'money',
+    breakdown: 'funnel',
+    diagnostics: 'sync',
+    loads: 'diagnostics',
+    graphics: 'diagnostics',
+    portfolio: 'sync',
     listing: 'shop',
     play: 'people',
     channel: 'shop',
@@ -81,7 +93,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
     g: Math.max(0, slugs.indexOf(slug)),
     p: platform,
     n: days,
-    page: 'home',
+    page,
     slice: 'all',
     order: 'last',
     card: '',
@@ -489,10 +501,11 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
   };
   function areaBand(p) {
     const a = p.facts.areas.map((z, i) => ({ ...z, i: i % 3 }));
-    if (!p.secs || !a.length) return '<span class="unreported">No area time reported</span>';
-    const label = a.map((x) => areaTitle(x.name) + ' ' + dur(x.secs)).join(', ');
+    if (!p.secs || !a.length) return '<span class="unreported">Waiting for a timed interval</span>';
+    const duration = (x) => (x.estimated_secs ? '≈ ' : '') + dur(x.secs);
+    const label = a.map((x) => areaTitle(x.name) + ' ' + duration(x)).join(', ');
     return `<span class="zoneBand" role="img" aria-label="${label}">${a.map((x) => `<i class="zone-${x.i}" style="flex:${x.secs}"></i>`).join('')}</span>
- <span class="zoneNames">${a.map((x) => `<span><span class="zoneWord"><i class="zone-${x.i}"></i>${areaTitle(x.name)}</span><b>${dur(x.secs)}</b></span>`).join('')}</span>`;
+ <span class="zoneNames">${a.map((x) => `<span><span class="zoneWord"><i class="zone-${x.i}"></i>${areaTitle(x.name)}</span><b>${duration(x)}</b></span>`).join('')}</span>`;
   }
   const occurrences = (p, key) => sum(p.events, ([k, n]) => (k === key ? n : 0));
   function headlineAction(p) {
@@ -530,7 +543,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
           : `<span class="plainFact">${icon('clock-3')}${time(x.load_secs)} load</span>`;
     return `<article class="idCard" data-tag="${p.tag}">
  <button class="storyHead" aria-expanded="${isOpen}" aria-controls="info-${p.tag}" data-story="${p.tag}">
- <span class="storyLine"><span class="storyTag">#${p.tag} <span class="kind ${p.isNew ? 'fresh' : ''}">${p.isNew ? 'New' : 'Returning'}</span></span><b class="playTotal">${dur(p.secs)}</b></span>
+ <span class="storyLine"><span class="storyTag">#${p.tag} <span class="kind ${p.isNew ? 'fresh' : ''}">${p.isNew ? 'New' : 'Returning'}</span></span><b class="playTotal">${p.estimated_secs ? '≈ ' : ''}${dur(p.secs)}</b></span>
  <span class="storyLine storyMeta"><span>${STORES[p.platform]} ${p.version}${p.country ? ' · ' + p.country : ''} · ${age(p.last)}</span><span>${p.count ? counted(p.count, 'load') : ''}</span></span>
  ${areaBand(p)}
  <span class="gameLine">${headlineAction(p)}</span>
@@ -604,6 +617,9 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
  ${trigger.length ? '<div class="caption">These actions match a game alert. Delivery isn’t tracked per player.</div>' : ''}
  ${warnings.length ? `<div class="warningSet">${h('Issues')}${warnings.map((t) => chip('triangle-alert', t)).join('')}</div>` : ''}</div>
  ${lines.length ? `<div class="storyBlock">${h('In game')}${lines.join('')}</div>` : ''}
+ ${p.estimated_secs ? `<div class="storyBlock">${h('Play time', 'Estimated')}
+ ${facts('Area timers', dur(p.secs - p.estimated_secs))}${facts('From event timing', dur(p.estimated_secs))}
+ <div class="caption">≈ includes time between game events. Background breaks and session gaps are excluded when detected. Unassigned time has no area signal.</div></div>` : ''}
  <div class="storyBlock">${h('Player details', 'Central time')}
  ${facts('Last active', wallTime(p.last))}${facts('First seen', wallTime(p.first))}
  ${facts('Mean load', time(f.load_secs) + ' · ' + (p.count ? counted(p.count, 'load') : ''))}
@@ -707,8 +723,12 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
   const info = (t) => `<div class="caption tightfoot">${t}</div>`;
   const pending = (text = 'Waiting for a report') => `<div class="quiet">${text}</div>`;
   const sourceIssues = () => data.sync.filter((x) => x.state === 'stale' || x.state === 'error');
-  const fullReport = (label) =>
-    `<a class="textbtn report-link" href="#/game/${slugs[S.g]}?platform=${S.p}&range=${S.n}d&focus=diagnostics">${label} ${right}</a>`;
+  const reportLink = (id, label) =>
+    `<button type="button" class="textbtn report-link" data-go="${id}">${label} ${right}</button>`;
+  const reports = mobileReports({
+    surface, barhead, entry, mini, detail, figs, info, foot, product, pending, badge,
+    pct, num, fmt, time, clock, date, span, counted, stores: STORES,
+  });
   const health = () => data.kpis.find((x) => x.id === 'stability');
   const liveRange = () => span(data.from, data.to) + ' · incl. today';
   function current(day) {
@@ -932,7 +952,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
         (shown.map((x) => product(x.label, num(x.players ?? x.users) + ' · ' + pct(x.share, 0), x.share)).join('') ||
           pending()) +
         (f ? foot(f.label, num(f.n) + ' starts') : '') +
-        (full ? fullReport('Device and version breakdown') : ''),
+        (full ? reportLink('breakdown', 'Device and version breakdown') : ''),
     );
   }
   function discovery() {
@@ -962,6 +982,18 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
         (X.play ? entry('Traffic sources', '', 'Google Play', 'channel', 'compass') : ''),
     );
   }
+  function playerCoverage() {
+    const c = X.uniqueCoverage;
+    if (!c) return X.unique == null ? pending('Waiting for this period’s activity sync') : '';
+    return (c.verified === false ? info(badge('Check counts') + ' PostHog totals disagree. Refresh after the next sync.') : '') +
+      (c.pending ? info(badge('Partial') + ' ' + counted(c.pending, 'player') +
+        ' excluded pending release dates · ' + c.versions.join(', ')) : '') +
+      detail('Who counts', 'One PostHog ID per player · Pacific time, including today. Across both stores a player counts once.' +
+        mini('Seen', num(c.observed)) + mini('Excluded', num(c.excluded), 'Tests, review or unverified releases') +
+        mini('Unique players', num(X.unique)) +
+        (c.without_start ? mini('Included without a first launch', num(c.without_start), 'Activity only') : '') +
+        info((c.verified ? 'Cross-checked · ' : '') + 'Synced ' + clock(c.as_of)), 'PostHog');
+  }
   function people() {
     const g = X.community,
       share = C.stats.returning.value;
@@ -974,6 +1006,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
             : meter(1 - share) +
               foot('New · ' + pct(1 - share), 'Returning · ' + pct(share)) +
               info('Share of player-days · ' + C.stats.returning.days + ' closed days')) +
+          playerCoverage() +
           entry('Recent activity', num(data.today?.now.active) + ' today', 'Last 24 hours', 'today', 'activity'),
       ) +
       sessionBlock() +
@@ -1112,7 +1145,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
       surface(
         barhead('Checkout', 'PostHog · incl. today') +
           (s.map((x) => mini(x.label, num(x.count))).join('') || pending()) +
-          fullReport('Errors and checkout details'),
+          reportLink('checkout', 'Errors and checkout details'),
       ) +
       surface(entry('Revenue pace', '', 'Projections & launch milestones', 'launch', 'trending-up'))
     );
@@ -1127,7 +1160,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
           [l?.first, l?.repeat]
             .map((x, i) => entry(i ? 'Repeat load' : 'First load', time(x?.p90), 'P90 · ' + num(x?.n) + ' launches'))
             .join('') +
-          fullReport('All diagnostics and regressions'),
+          reportLink('diagnostics', 'All diagnostics and regressions'),
       ) +
       surface(
         barhead('Graphics', X.gfx?.unit || '') +
@@ -1144,8 +1177,8 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
       backHeader('Alerts & sources') +
       surface(
         `<button class="textbtn" id="notify">${icon('bell')} Notification settings ${right}</button>` +
-          (data.alerts || []).map((a) => entry(a.title || a.kind, a.severity, a.body)).join('') +
-          fullReport('Diagnostics and alerts'),
+          reports.alerts(data) +
+          reportLink('diagnostics', 'Diagnostics and alerts'),
       ) +
       surface(
         barhead('Data sources', clock(data.generated_at)) +
@@ -1157,7 +1190,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
           ),
       ) +
       surface(
-        `<a class="textbtn" href="#/overview?range=${S.n}d">Portfolio report ${right}</a><button class="textbtn" id="signout">Sign out</button>`,
+        reportLink('portfolio', 'Portfolio report') + `<button class="textbtn" id="signout">Sign out</button>`,
       )
     );
   }
@@ -1308,7 +1341,38 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
         .join(''),
     );
   }
+  let overview;
+  // Only fetch the portfolio if it was opened. Both games and all stores are
+  // included regardless of the filters on the page we will return to.
+  async function loadPortfolio() {
+    const request = seqNo;
+    try {
+      const result = await api.overview(S.n + 'd');
+      if (request !== seqNo) return;
+      overview = result;
+    } catch (e) {
+      if (request !== seqNo) return;
+      if (e instanceof Unauthorized) return expired();
+      overview = { error: explain(e) };
+    }
+    if (S.page === 'portfolio') {
+      const snap = place();
+      render();
+      goTo(snap);
+    }
+  }
+  function portfolio() {
+    if (!overview) return surface(pending('Loading both games…'));
+    if (overview.error) return surface(pending(overview.error) + '<button class="textbtn" id="retry">Try again</button>');
+    return reports.portfolio(safe(overview));
+  }
   const pages = {
+    checkout: () => backHeader(names.checkout) + reports.checkout(X.diagnostics, S.p),
+    breakdown: () => backHeader(names.breakdown) + reports.breakdown(X.diagnostics),
+    diagnostics: () => backHeader(names.diagnostics) + reports.diagnostics(data),
+    loads: () => backHeader(names.loads) + reports.loads(X.diagnostics),
+    graphics: () => backHeader(names.graphics) + reports.graphics(X.diagnostics),
+    portfolio: () => backHeader(names.portfolio) + portfolio(),
     home,
     people,
     ret: retention,
@@ -1336,9 +1400,12 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
       el.replaceWith(svg);
     }
   }
-  function save() {
+  function save(push = false, snap = null) {
     const q = new URLSearchParams({ range: S.n + 'd', platform: S.p });
-    history.replaceState(null, '', '#/game/' + slugs[S.g] + '?' + q);
+    if (reportPages.includes(S.page)) q.set('focus', S.page);
+    const hash = '#/game/' + slugs[S.g] + '?' + q;
+    const linked = push || (history.state?.linked && location.hash === hash);
+    history[push ? 'pushState' : 'replaceState']({ page: S.page, stack, snap, linked }, '', hash);
   }
   async function loadOther() {
     if (compareBody) return;
@@ -1381,6 +1448,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
       if (request !== seqNo || !app.isConnected) return;
       if (result.game.slug !== query[0] || result.range !== query[1] || result.platform !== query[2])
         throw new Error('Wrong response');
+      overview = null;
       rawBody = result;
       data = safe(result);
       compareBody = null;
@@ -1438,10 +1506,12 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
     if (!versions().includes(escape(S.v))) S.v = 'all';
 
     if (reset) S.inspected = -1;
-    $('#platform').value = S.p;
-    $('#game').value = String(S.g);
-    $('#platform-label').textContent = STORES[S.p];
-    $('#game-label').textContent = GAMES[S.g];
+    const portfolioPage = S.page === 'portfolio';
+    $('#platform').disabled = $('#game').disabled = portfolioPage;
+    $('#platform').value = portfolioPage ? 'all' : S.p;
+    $('#game').value = portfolioPage ? '' : String(S.g);
+    $('#platform-label').textContent = portfolioPage ? STORES.all : STORES[S.p];
+    $('#game-label').textContent = portfolioPage ? 'Both games' : GAMES[S.g];
     $('.bell').classList.toggle('read', S.read || (!sourceIssues().length && !data.alerts.length));
     $$('[data-period]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.period === S.n)));
     let top = S.page;
@@ -1464,13 +1534,17 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
     icons();
     drawPlot(from);
     if (S.page === 'bench') loadOther();
+    if (portfolioPage && !overview) loadPortfolio();
     goTo(same ? hold : null);
 
     updateDepth();
-    $('#ab-announcement').textContent = GAMES[S.g] + ' · ' + names[S.page] + ' · ' + STORES[S.p] + ' · ' + S.n + ' days';
+    $('#ab-announcement').textContent = (portfolioPage ? 'Both games' : GAMES[S.g]) + ' · ' + names[S.page] + ' · ' +
+      (portfolioPage ? STORES.all : STORES[S.p]) + ' · ' + S.n + ' days';
   }
   function changePage(id, tab = false) {
     const before = S.page;
+    const push = reportPages.includes(id) && id !== before;
+    if (push) save(false, place());
     if (!parents[before] && !(before === 'bench' && id === 'home' && !tab)) positions.set(before, place());
     if (tab || !parents[id]) stack.length = 0;
     else if (before !== id) stack.push({ page: before, snap: place() });
@@ -1482,7 +1556,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
     S.page = id;
     render();
     goTo(tab ? positions.get(id) : null);
-    save();
+    save(push);
   }
   app.addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -1541,10 +1615,14 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
       S.g = +x.open;
       S.v = 'all';
       forgetPositions();
-      changePage('home');
+      stack.length = 0;
+      S.page = 'home';
+      S.p = 'all';
+      refresh();
       return;
     }
     if (x.back) {
+      if (history.state?.linked && reportPages.includes(S.page)) return history.back();
       const last = stack.pop();
       S.page = last?.page || parents[S.page] || 'home';
       render();
@@ -1657,7 +1735,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
         .join('');
     }
     function pickGroup() {
-      const titles = ['Both games · All pages', GAMES[S.g] + ' · All pages', GAMES[S.g] + ' · ' + names[S.page]];
+      const titles = ['Both games · All pages', GAMES[S.g] + ' · All pages', S.page === 'portfolio' ? 'Both games · Portfolio' : GAMES[S.g] + ' · ' + names[S.page]];
       m('scopes').innerHTML = choices
         .map(
           ([id, label, ico], i) =>
@@ -1678,7 +1756,9 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
       cleanStatus();
       const individual = opts.scope !== 'page' || ['people', 'today'].includes(S.page);
       const archiveOnly = opts.scope === 'page' && S.page === 'history';
-      const fixed = opts.scope === 'page' && ['history', 'today', 'launch', 'listing'].includes(S.page);
+      const portfolioOnly = opts.scope === 'page' && S.page === 'portfolio';
+      const fixed = opts.scope === 'page' && ['history', 'today', 'launch', 'listing', ...reportPages].includes(S.page);
+      if (portfolioOnly) opts.system = 'all';
       if (archiveOnly) opts.system = 'ios';
       if (fixed) opts.days = S.n;
       m('days').parentElement.hidden = fixed;
@@ -1686,7 +1766,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
       toggle.checked = opts.records;
       sheet.querySelectorAll('[data-k]').forEach((b) => {
         b.setAttribute('aria-pressed', String(String(opts[b.dataset.k]) === b.dataset.v));
-        b.disabled = archiveOnly && b.dataset.k === 'system' && b.dataset.v !== 'ios';
+        b.disabled = b.dataset.k === 'system' && ((archiveOnly && b.dataset.v !== 'ios') || (portfolioOnly && b.dataset.v !== 'all'));
       });
       const generation = version;
       try {
@@ -1694,7 +1774,7 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
         m('review').disabled = m('copy').disabled = m('save').disabled = true;
         m('size').textContent = 'Preparing…';
         m('record-count').textContent = 'Preparing report…';
-        const output = await exportReport({ ...opts }, { ...S }, rawBody, slugs, () => generation !== version);
+        const output = await exportReport({ ...opts }, { ...S }, rawBody, slugs, () => generation !== version, overview);
         if (generation !== version) return;
         report = output;
         const desc =
@@ -1884,6 +1964,16 @@ export function mobile(root, { slug, platform, days, notify, signOut, expired })
   icons();
   refresh();
   return {
+    restore(route) {
+      if (!data?.extras?.analysis || !$('#ab-md').hidden || route.slug !== slugs[S.g] ||
+          route.platform !== S.p || route.days !== S.n || app.hasAttribute('aria-busy')) return false;
+      const saved = history.state;
+      S.page = Object.hasOwn(pages, saved?.page) ? saved.page : route.page;
+      stack.splice(0, stack.length, ...(saved?.stack || []));
+      render();
+      goTo(saved?.snap);
+      return true;
+    },
     refresh: () => {
       if ($('#ab-md').hidden && data && !app.hasAttribute('aria-busy')) refresh(false, true);
     },

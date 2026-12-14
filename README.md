@@ -8,7 +8,7 @@ dates and platform. The diagnostic window below it shows errors divided by
 price taps on the selected platform. Older snapshots label combined totals.
 The shortfall card covers both stores.
 
-**Unique players** counts distinct PostHog IDs seen in the selected Pacific
+**Unique players** counts distinct PostHog IDs seen in the selected Central
 dates, including today. One ID seen in both stores contributes once to All.
 A second grouped query checks the combined and per-store results for each
 of the 7, 30 and 90 day windows. Expand Who counts for the sample and exclusions.
@@ -31,7 +31,7 @@ overlap. Use the player switch to omit individual records before sharing.
 Player tags are pseudonyms. PostHog event names and counts describe activity
 and possible alert triggers. Delivery is tracked by notification, never per player.
 
-Home and Compare use complete Pacific dates. The Today card stays live.
+Home and Compare use complete Central dates. The Today card stays live.
 Store, product and session snapshots that include today show their own dates.
 The retention clock is Central. Each milestone pools the counts from all selected
 starting versions over 7, 30 or 90 completed return dates through the latest
@@ -116,7 +116,9 @@ and "No live data yet". Its sync is skipped, and the skip is recorded.
    Because GitHub's `schedule` trigger drops and delays hourly jobs under load,
    a Cloudflare Worker Cron Trigger (`worker/sync-cron.js`) dispatches
    `sync-hourly.yml` (`7 * * * *`, and with `what: quick`, every source but the store listing, at `22,37,52 * * * *`) and `sync-daily.yml` (`20 2,14 * * *`) on
-   time via `workflow_dispatch`. Deploy it and add a fine-grained GitHub token
+   time via `workflow_dispatch`. An extra quick pull runs at midnight Central.
+   The Worker checks the scheduled instant at 05:00 and 06:00 UTC and dispatches
+   only the one that matches midnight in Chicago. Deploy it and add a fine-grained GitHub token
    scoped to this repository with **Actions: Read and write**:
 
    ```bash
@@ -416,11 +418,16 @@ source error), and `--create-report-request`.
 
 ## How the numbers are worked out
 
-Days are days in the reporting time zone (`timezone` in `config/games.json`,
-Pacific time, which is the day App Store Connect reports). RevenueCat and
-PostHog are both counted on that clock, so a day's numbers from the two cover
-the same hours. The stores post a day at a time, a day or two late, so today
-and the last 24 hours come from RevenueCat and PostHog only.
+Both games start a new reporting date at midnight U.S. Central time
+(`America/Chicago` in `config/games.json`). PostHog, RevenueCat, community
+activity, dashboard ranges and notification counts follow that calendar.
+A day can have 23 or 25 hours. Explicit rolling windows such as “last 24 hours”
+measure elapsed time. Timestamps are stored as absolute instants.
+
+Open dashboards refresh at midnight or on return from the background.
+Missing readings stay pending until the new day's sync arrives. Apple and
+Google aggregates keep their published dates because they lack event times.
+Archived GameAnalytics days stay in UTC and are shown separately.
 
 A change compares the range with the same number of days before it, and shows
 only when at least half of those days have data and fall after launch.

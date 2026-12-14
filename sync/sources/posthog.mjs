@@ -3,7 +3,7 @@
 // exits, errors, load times, where the graphics level settled, the last 48
 // hours by the hour, and what the last day's players did, told in a few lines
 // each. A day is a day in the reporting time zone (config/games.json,
-// "timezone"), as it is for every other source. Fact posthog.gfx: for each of
+// "timezone"), as for the other live events. Fact posthog.gfx: for each of
 // the dashboard's ranges, how many different players last settled on each
 // graphics level (the daily gfx_level rows count a player again every day).
 // Daily counters beside the funnels: load_stopped, help_stuck (and help_stuck:<area>), shortage (the
@@ -21,7 +21,7 @@
 // every game's project, or <PREFIX>_POSTHOG_PERSONAL_API_KEY for a game whose project is in another PostHog account.
 import { Rows, getJson, addDays, dateRange, keyPart, DAY, RANGES } from '../lib/util.mjs';
 import { ownEnv, sharedEnv } from '../lib/env.mjs';
-import { dayStart, dayIn } from '../../server/zone.js';
+import { dayStart, REPORT_ZONE } from '../../server/zone.js';
 import { activeWindows } from '../lib/active.mjs';
 import { summarizeEvents } from '../lib/playtime.mjs';
 import { tell } from '../lib/stories.mjs';
@@ -37,7 +37,7 @@ const STORE_STEP = { Buy: 'Tap', Fail: 'Error' };
 const COHORT_DAYS = 30, ROW_CAP = 5000;
 
 export async function run(ctx) {
-  const { game, env, fetchImpl, days, platforms, today, now, zone = 'UTC' } = ctx;
+  const { game, env, fetchImpl, days, platforms, today, now, zone = REPORT_ZONE } = ctx;
   const key = sharedEnv(env, game, 'POSTHOG_PERSONAL_API_KEY'), project = ownEnv(env, game, 'POSTHOG_PROJECT_ID');
   if (!key || !project) return { status: 'skipped', message: `Not connected: set POSTHOG_PERSONAL_API_KEY and ${game.env_prefix}_POSTHOG_PROJECT_ID` };
   const host = (sharedEnv(env, game, 'POSTHOG_HOST') || 'https://us.posthog.com').replace(/\/+$/, '');
@@ -100,9 +100,9 @@ export async function run(ctx) {
   const rejected = [];
   let eligible;
   await step('cohorts', async () => {
-    const cz = C.zone || 'America/Chicago', first = C.first_event || 'FTUE:01_Loaded';
-    if (!/^[A-Za-z0-9_+\-/]+$/.test(cz) || /['\\]/.test(first)) throw new Error('config/games.json: posthog.cohorts has characters a query cannot hold');
-    const F = `event = '${first}'`, CD = `toDate(toTimeZone(timestamp, '${cz}'))`;
+    const first = C.first_event || 'FTUE:01_Loaded';
+    if (/['\\]/.test(first)) throw new Error('config/games.json: posthog.cohorts has characters a query cannot hold');
+    const F = `event = '${first}'`;
     // Pair the earliest known build with its own timestamp for installs
     // without a first-launch event. Never compare an upgrade to an older visit.
     const versioned = "notEmpty(coalesce(toString(properties.app_version), ''))";
@@ -111,7 +111,7 @@ export async function run(ctx) {
     const r = [];
     let cursor = null;
     for (;;) {
-      const page = await hogql(`select distinct_id as id, countIf(${F}) as f, minIf(timestamp, ${F}) as t0, toString(toDate(toTimeZone(minIf(timestamp, ${F}), '${cz}'))) as d0, argMinIf(toString(properties.app_version), timestamp, ${F}) as v, argMinIf(${P}, timestamp, ${F}) as plat, argMinIf(toString(properties.$os), timestamp, ${F}) as os, argMinIf(toString(properties.$raw_user_agent), timestamp, ${F}) as ua, argMinIf(toString(properties.$geoip_city_name), timestamp, ${F}) as city, argMax(${P}, timestamp) as recent_plat, argMax(toString(properties.$os), timestamp) as recent_os, argMax(toString(properties.app_version), timestamp) as recent_v, argMax(toString(properties.$raw_user_agent), timestamp) as recent_ua, argMax(toString(properties.$geoip_city_name), timestamp) as recent_city, ${earliest}, ${latest}, arrayMap(x -> toString(x), groupUniqArray(${CD})) as days from events where ${cursor == null ? '' : 'distinct_id > ' + quote(cursor) + ' and '}timestamp < ${at(now)} group by distinct_id order by distinct_id limit ${ROW_CAP}`);
+      const page = await hogql(`select distinct_id as id, countIf(${F}) as f, minIf(timestamp, ${F}) as t0, toString(toDate(toTimeZone(minIf(timestamp, ${F}), '${zone}'))) as d0, argMinIf(toString(properties.app_version), timestamp, ${F}) as v, argMinIf(${P}, timestamp, ${F}) as plat, argMinIf(toString(properties.$os), timestamp, ${F}) as os, argMinIf(toString(properties.$raw_user_agent), timestamp, ${F}) as ua, argMinIf(toString(properties.$geoip_city_name), timestamp, ${F}) as city, argMax(${P}, timestamp) as recent_plat, argMax(toString(properties.$os), timestamp) as recent_os, argMax(toString(properties.app_version), timestamp) as recent_v, argMax(toString(properties.$raw_user_agent), timestamp) as recent_ua, argMax(toString(properties.$geoip_city_name), timestamp) as recent_city, ${earliest}, ${latest}, arrayMap(x -> toString(x), groupUniqArray(${D})) as days from events where ${cursor == null ? '' : 'distinct_id > ' + quote(cursor) + ' and '}timestamp < ${at(now)} group by distinct_id order by distinct_id limit ${ROW_CAP}`);
       r.push(...page);
       if (page.length < ROW_CAP) break;
       const next = page.at(-1).id;
@@ -143,7 +143,7 @@ export async function run(ctx) {
     facts.push({ key: 'posthog.players', value: activeWindows(activity, { today, zone, now, platforms }) });
     eligible = rejected.length ? `distinct_id not in (${rejected.map(quote).join(", ")})` : "1 = 1";
     players.sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : vcmp(a[2], b[2])));
-    facts.push({ key: 'posthog.cohorts', value: { as_of: new Date(now).toISOString(), zone: cz, today: dayIn(now, cz), first_event: first, excluded, on_sale: onSale, truncated: false, players } });
+    facts.push({ key: 'posthog.cohorts', value: { as_of: new Date(now).toISOString(), zone, today, first_event: first, excluded, on_sale: onSale, truncated: false, players } });
   });
 
   if (!eligible) return { status: 'error', message: failed.join('; ') };
@@ -232,6 +232,13 @@ export async function run(ctx) {
       else if (shortageEvent && x.event === shortageEvent) put(x.platform, d, 'shortage', x.n);
       else if (x.event === errorEvent) put(x.platform, d, 'app_errors', x.n);
     }
+    // A historical re-pull can move the only event of its kind to a new
+    // date. Replace the old count too, but only after a successful query.
+    const breakdowns = rows.daily.filter(r => r.metric_key.includes(':') || r.metric_key === 'store_open_short');
+    for (const p of [...platforms, 'all']) {
+      const keys = new Set(breakdowns.filter(r => r.platform === p).map(r => r.metric_key));
+      for (const k of keys) for (const d of dates) rows.add(p, d, k, 0);
+    }
   });
 
   // Graphics level, each player once: where a player last settled in each of the dashboard's ranges. A day's
@@ -248,7 +255,7 @@ export async function run(ctx) {
       }
       ranges[k] = out;
     }
-    facts.push({ key: 'posthog.gfx', value: { as_of: new Date(now).toISOString(), zone, ranges } });
+    facts.push({ key: 'posthog.gfx', value: { as_of: new Date(now).toISOString(), zone, today, ranges } });
   });
 
   // Session length: each PostHog session ($session_id) from its first event to its last, counted in the range its
@@ -268,7 +275,7 @@ export async function run(ctx) {
         ranges[k][x.p] = n ? { sessions: n, avg_secs: +x[`avg_${k}`] || 0, median_secs: +x[`med_${k}`] || 0 } : { sessions: 0, avg_secs: null, median_secs: null };
       }
     }
-    facts.push({ key: 'posthog.sessions', value: { as_of: new Date(now).toISOString(), zone, ranges } });
+    facts.push({ key: 'posthog.sessions', value: { as_of: new Date(now).toISOString(), zone, today, ranges } });
   });
 
   // The last 48 hours, by the hour: who was playing, and who was seen for the first time.
@@ -337,7 +344,7 @@ export async function run(ctx) {
   let diag = [];
   await step('diagnostics', async () => {
     const last = ctx.fact ? await ctx.fact('posthog.diagnostics').catch(() => null) : null;
-    if (last?.snapshot?.sections && last.as_of && last.history !== 'unsaved' && last.today === today && now - Date.parse(last.as_of) < EVERY) return SKIP;
+    if (last?.snapshot?.sections && last.as_of && last.history !== 'unsaved' && last.zone === zone && last.today === today && now - Date.parse(last.as_of) < EVERY) return SKIP;
     const out = await diagnostics({ game, hogql, P, at, today, now, zone, platforms, rules, onSale });
     facts.push(out.fact); diag = out.snapshots;
     for (const v of out.unlisted) unlisted.add(v);

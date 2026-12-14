@@ -6,7 +6,7 @@ import { addDays } from '../server/metrics.js';
 
 export const TO = '2026-12-08', PREV_TO = '2026-11-24';
 
-const head = (to) => ({ as_of: `${to}T20:00:00Z`, zone: 'America/Los_Angeles', from: addDays(to, -13), to, window_days: 14, players: 640, excluded: { listed: 2, emulator: 1, review: 3, unlisted: 0 }, truncated: false });
+const head = (to) => ({ as_of: `${to}T20:00:00Z`, zone: 'America/Chicago', from: addDays(to, -13), to, window_days: 14, players: 640, excluded: { listed: 2, emulator: 1, review: 3, unlisted: 0 }, truncated: false });
 
 /** A loads row: one platform, version and kind of launch. */
 export const loadRow = (platform, version, kind, n, p90, p50 = p90 / 2) => ({ platform, version, kind, n, players: kind === 'first' ? n : Math.ceil(n / 4), p50, p75: (p50 + p90) / 2, p90 });

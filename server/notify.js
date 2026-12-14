@@ -305,7 +305,7 @@ export async function standingIn(store, list) {
  * regressions too, on their own: a failure there never loses the other messages. The webhook's sale never runs them.
  */
 export async function notifyChanges(env, store, { fetchImpl = fetch, sale, games, receipts = [] } = {}) {
-  const changes = await store.rpc('dashboard_push_changes', {});
+  const changes = await store.rpc('dashboard_push_changes', { p_tz: config.timezone });
   // Claim each newly reconciled store transaction on the same unique key
   // used by the webhook. An earlier notification must not fire again.
   for (const r of receipts) {

@@ -71,7 +71,7 @@ export function reportPart(v, page, records) {
       v.from +
       ' to ' +
       v.to +
-      ').',
+      '). Days reset at midnight Central. Store reports keep their source dates. Timestamps ending in Z are UTC instants.',
   ];
   if (show('home', 'people', 'money', 'bench', 'listing', 'channel')) {
     const keys = Object.keys(metrics).filter(
@@ -294,6 +294,7 @@ export async function exportReport(options, state, current, slugs, cancelled, ov
             current.game.slug === game && current.days === n && current.platform === p && current.extras.retention.version === v
               ? current
               : await api.game(game, n + 'd', p, v);
+          if (view.to !== current.to) throw new Error('The Central date changed. Refresh and try again.');
           return reportPart(view, page, records && p === platforms[0] && n === range[0]);
         }),
       );

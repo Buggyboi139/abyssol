@@ -1420,6 +1420,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
       compareBody = safe(result);
     } catch (e) {
       if (request !== seqNo) return;
+      if (e instanceof Unauthorized) return expired();
       compareBody = { error: true };
     }
     const box = $('#ab-both');
@@ -1791,6 +1792,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
         m('review').disabled = m('copy').disabled = m('save').disabled = false;
       } catch (e) {
         if (generation !== version) return;
+        if (e instanceof Unauthorized) return expired();
         report = null;
         m('review').disabled = m('copy').disabled = m('save').disabled = true;
         message.textContent = 'Report unavailable. Try another selection.';
@@ -1960,8 +1962,9 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
       e.stopPropagation();
       open();
     });
+    return () => { if (!sheet.hidden) close(); };
   }
-  setUpExport();
+  const closeExport = setUpExport();
 
   const observer = new ResizeObserver(() => drawPlot());
   observer.observe(view);
@@ -1983,6 +1986,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
     },
     close: () => {
       seqNo++;
+      closeExport();
       observer.disconnect();
       document.documentElement.classList.remove('portable');
     },

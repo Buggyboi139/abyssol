@@ -112,7 +112,11 @@ export function openNotifications({ h, icon }) {
         })),
       h('div', { class: 'dlg-actions' },
         button('Send a test', async () => { say('Sending…'); await api.pushTest(here.sub.endpoint); say('Sent. It should arrive in a few seconds.'); }),
-        button('Turn off', async () => { await api.pushOff(here.sub.endpoint).catch(() => {}); await here.sub.unsubscribe(); await paint(); say('Notifications are off for this device.'); })));
+        button('Turn off', async () => {
+          await api.pushOff(here.sub.endpoint);
+          try { await here.sub.unsubscribe(); } finally { await paint(); }
+          say('Notifications are off for this device.');
+        })));
     }
     if (info.recent?.length) {
       kids.push(h('div', { class: 'dlg-recent' }, h('h3', null, 'Sent lately'),

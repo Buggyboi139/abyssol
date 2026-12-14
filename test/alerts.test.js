@@ -202,10 +202,23 @@ test('a game whose state can\'t be read is left out, and a database without the 
 
   const old = stubStore({ dashboard_diagnostics: () => { throw Object.assign(new Error('database_not_migrated'), { code: 'database_not_migrated' }); } });
   expect(await alertRounds(old, { games: GAMES })).toEqual([]);
-  expect(old.calls.map(([fn]) => fn)).toEqual(['dashboard_diagnostics']);
+  expect(old.calls.map(([fn]) => fn)).toEqual(['dashboard_diagnostics', 'dashboard_fact']);
   // The sync's Store throws an HttpError with the status instead.
   const sync = stubStore({ dashboard_diagnostics: () => { throw Object.assign(new Error('HTTP 404 from …/rpc/dashboard_diagnostics'), { status: 404 }); } });
   expect(await alertRounds(sync, { games: GAMES })).toEqual([]);
+});
+
+test('older databases can evaluate the same fallback snapshot and remember an alert after it fires', async () => {
+  const absent = () => { throw Object.assign(new Error('HTTP 404'), { status: 404 }); };
+  const store = stubStore({ dashboard_diagnostics: absent, dashboard_alerts_claim: absent });
+  store.facts.set('pearl-tide|posthog.diagnostics', { snapshot: slow });
+  const [round] = await alertRounds(store, { games: GAMES });
+  expect(round.slug).toBe('pearl-tide');
+  expect(round.fired.length).toBeGreaterThan(0);
+  expect(await alertRounds(store, { games: GAMES })).toEqual([]);
+  store.facts.set('pearl-tide|posthog.diagnostics', { snapshot: calm });
+  const [recovery] = await alertRounds(store, { games: GAMES });
+  expect(recovery.cleared.length).toBe(round.fired.length);
 });
 
 test('the webhook\'s sale never evaluates regressions; a sync does, and a failure there keeps the other messages', async () => {

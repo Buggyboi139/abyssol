@@ -5,7 +5,7 @@
 import config from '../config/games.json';
 import { vapidOf, sendPush, pushHostOk } from './webpush.js';
 import { evaluate, transitions, worst } from './alerts.js';
-import { windowOf } from './diagnostics.js';
+import { windowOf, latestSnapshot, hasSection } from './diagnostics.js';
 
 export const KINDS = [
   ['players', 'New players', 'Someone opens a game for the first time (PostHog, within the hour).'],
@@ -185,7 +185,7 @@ function merge(items) {
  * rounds to tell: what changed, with any earlier round no device took. Each round is in alerts.state (`pending`,
  * leased) before it is sent, and only the round that claimed the state tells it, so two runs at once never tell one
  * change twice; settle() takes it out once a device has it. A game whose snapshots or state can't be read is left as
- * it was. With no diagnostics in the database yet (the migration isn't applied), nothing happens.
+ * it was. The same current/previous pair as the dashboard is available in the fact on older databases.
  */
 export async function alertRounds(store, { games = config.games, now = Date.now() } = {}) {
   const rounds = [];
@@ -194,9 +194,14 @@ export async function alertRounds(store, { games = config.games, now = Date.now(
     if (!live.length) continue;
     let snap, kept;
     try {
-      snap = await store.rpc('dashboard_diagnostics', { p_slug: g.slug, p_window: windowOf(g) }, { quiet: true });
+      const windowDays = windowOf(g);
+      try { snap = await store.rpc('dashboard_diagnostics', { p_slug: g.slug, p_window: windowDays }, { quiet: true }); }
+      catch (e) { if (!notMigrated(e)) continue; }
+      const fact = await store.rpc('dashboard_fact', { p_slug: g.slug, p_key: 'posthog.diagnostics' });
+      if (fact?.snapshot?.window_days === windowDays) snap = latestSnapshot(snap, fact.snapshot);
+      if (!hasSection(snap)) continue;
       kept = await store.rpc('dashboard_fact', { p_slug: g.slug, p_key: ALERT_STATE });
-    } catch (e) { if (notMigrated(e)) return rounds; continue; }
+    } catch { continue; }
     const st = stateOf(kept), judged = !!(snap?.sections && Object.keys(snap.sections).length);
     const t = judged ? transitions(st.firing, evaluate(snap, { live, state: st.firing })) : { fired: [], cleared: [], next: st.firing, changed: false };
     // What waits from rounds no device took, and isn't out with a round still running (its lease).
@@ -286,7 +291,7 @@ export async function deliver(env, store, list, { fetchImpl = fetch, only = null
  * (dashboard_push_kinds missing, or not listing them). A database that can't be asked for another reason is taken
  * to hold them: better a regression unsent than one sent to a device that turned it off.
  */
-async function standingIn(store, list) {
+export async function standingIn(store, list) {
   const kinds = [...new Set(list.map((m) => m.kind).filter((k) => STAND_IN[k]))];
   if (!kinds.length) return new Set();
   let held;

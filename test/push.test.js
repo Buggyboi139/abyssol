@@ -280,3 +280,13 @@ test('the push services the browsers use are known by host, and nothing else is'
   for (const bad of ['http://fcm.googleapis.com/x', 'https://evilfcm.googleapis.com.test/x', 'https://user:pw@fcm.googleapis.com/x', 'https://localhost/x', 'not a url']) expect([bad, pushHostOk(bad)]).toEqual([bad, false]);
   expect(pushHostOk('https://push.test/x', { PUSH_HOSTS: 'push.test' })).toBe(true);
 });
+
+test('an older subscription database exposes the combined sync and regression preference it can actually save', async () => {
+  const previous = globalThis.fetch;
+  try {
+    globalThis.fetch = (url, opts) => String(url).endsWith('/dashboard_push_kinds') ? new Response('', { status: 404 }) : previous(url, opts);
+    const { kinds } = await (await call('/api/push', { headers: { cookie } })).json();
+    expect(kinds.map(k => k.id)).toEqual(['players', 'downloads', 'sales', 'reviews', 'sync']);
+    expect(kinds.find(k => k.id === 'sync').label).toBe('Sync problems & regressions');
+  } finally { globalThis.fetch = previous; }
+});

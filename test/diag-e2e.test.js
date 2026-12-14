@@ -98,6 +98,10 @@ test('sync to database: four sections a day under the names the server reads, ea
     graphics: graphics(TODAY, { by_version: { '1.3.13': { play: 1, background: 0, loading: 0 } } }),
     funnel: funnel(TODAY, groups()), store: store(TODAY),
   };
+  fixture.store.by_platform = {
+    ios: { open: 1, tap: 2, sheet: 2, bought: 1, cancel: 0, pending: 0, error: 1, not_ready: 1 },
+    android: { open: 0, tap: 2, sheet: 2, bought: 1, cancel: 0, pending: 0, error: 1, not_ready: 0 },
+  };
   for (const s of SECTIONS) {
     const value = snap.sections[s].value;
     expect([s, sorted(keysOf(value, s))]).toEqual([s, sorted(keysOf(fixture[s], s))]);
@@ -136,6 +140,8 @@ test('database to API: every panel is drawn from the sync\'s rows, with the wind
   expect(ios.load.first).toMatchObject({ n: 7 * COPIES, p90: 80 });
   expect(ios.funnel.classes.map((c) => c.id)).toEqual(['ios', 'iphone', 'ipad']);
   const android = (await (await call('/api/game/pearl-tide?range=7d&platform=android', { headers: { cookie } })).json()).extras.diagnostics;
+  expect(android.store).toMatchObject({ attempts: 2 * COPIES, errors: COPIES, not_ready_n: 0, both_platforms: false });
+  expect(ios.store).toMatchObject({ attempts: 2 * COPIES, errors: COPIES, not_ready_n: COPIES, both_platforms: false });
   expect(android.load.first).toMatchObject({ n: 3 * COPIES, p90: 34 });
   expect(android.funnel.classes.map((c) => [c.id, c.label])).toEqual([['android', 'All Android']]);
   expect(android.load.slowest.map((r) => r.device)).toEqual(['SM-A125U']);

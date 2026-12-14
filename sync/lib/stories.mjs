@@ -65,10 +65,11 @@ export function tell(p, since) {
   if (steps.length) { const last = steps.at(-1); ftue = { step: parseInt(last, 10), name: words(last.replace(/^\d+[a-z]?_/, '')) }; lines.push(`First-time steps: reached ${ftue.step}, ${ftue.name}.`); }
 
   // Where the time went.
-  const areas = starts('Area:').map((e) => ({ name: e.event.split(':')[1], secs: e.sum })).filter((a) => a.name && a.secs > 0).sort((a, b) => b.secs - a.secs);
+  const areas = p.areas ?? starts('Area:').map((e) => ({ name: e.event.split(':')[1], secs: e.sum })).filter((a) => a.name && a.secs > 0).sort((a, b) => b.secs - a.secs);
   const played = areas.reduce((a, x) => a + x.secs, 0);
-  if (played > 0) lines.push(`Played ${mins(played)}: ${areas.slice(0, 5).map((a) => `${words(a.name)} ${mins(a.secs)}`).join(', ')}.`);
-  else if (p.last - Math.max(p.first, since) > 60000) lines.push(`Active over ${mins((p.last - Math.max(p.first, since)) / 1000)}.`);
+  const estimated = areas.reduce((n, x) => n + (x.estimated_secs || 0), 0);
+  if (played > 0) lines.push(`${estimated ? 'Estimated play' : 'Played'} ${mins(played)}: ${areas.slice(0, 5).map((a) => `${words(a.name)} ${mins(a.secs)}`).join(', ')}.`);
+  if (estimated) lines.push(`${mins(estimated)} estimated from game event timestamps within sessions. Unassigned means no area was identified.`);
 
   // Quests and chapters.
   const quest = { offered: count('Quest:Offer'), accepted: count('Quest:Accept'), done: count('Quest:Done'), left: count('Quest:Abandon') };
@@ -116,13 +117,13 @@ export function tell(p, since) {
 
   return {
     tag: tagOf(p.id), new: isNew, platform: p.platform, version: p.version || null, country: p.country || null, launches: launches || null,
-    first_seen: new Date(p.first).toISOString(), last_seen: new Date(p.last).toISOString(), played_secs: Math.round(played) || null,
+    first_seen: new Date(p.first).toISOString(), last_seen: new Date(p.last).toISOString(), played_secs: Math.round(played) || null, estimated_secs: estimated,
     head, lines, flags,
     // Event keys and counts only, never properties, distinct ids or raw payloads.
     events: p.events.filter(e => /^[a-zA-Z][\w.:-]{0,119}$/.test(e.event)).map(e => [e.event, e.n]).sort((a, b) => b[1] - a[1]),
     facts: {
       load_secs: loadSecs, ftue, gfx: level || null, screen: screen ? `${screen[1]} × ${screen[2]}` : null,
-      areas: areas.map((x) => ({ name: words(x.name), secs: Math.round(x.secs) })),
+      areas: areas.map((x) => ({ name: words(x.name), secs: Math.round(x.secs), ...(x.estimated_secs ? { estimated_secs: x.estimated_secs } : {}) })),
       quests: quest.offered || quest.accepted || quest.done ? quest : null,
       chapters: finished.length || begun.length ? { finished, begun } : null,
       runway: runway.opened || runway.rated || runway.sent || runway.entered ? runway : null,

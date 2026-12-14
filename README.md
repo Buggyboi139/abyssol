@@ -3,6 +3,24 @@
 The signed-in dashboard opens on Pearl Tide. Switch games or platforms in the
 header. Home, Players, Retention, Revenue and Compare each scroll independently.
 The bell opens source status, notification settings, diagnostics and sign-out.
+Revenue opens checkout details directly. The snapshot in that report has its
+own dates. Error rates use all price taps and errors across both platforms.
+Individual product errors and failure reasons use the selected platform.
+
+**Unique players** counts distinct PostHog IDs seen in the selected Pacific
+dates, including today. One ID seen in both stores contributes once to All.
+The seven-day per-store totals are checked against a second grouped query.
+Expand Who counts for the sample and exclusions. Activity includes players
+without a recorded first launch. Retention requires that first launch.
+Add each Android release time to the on_sale list in config/games.json.
+A missing release date appears on Players when it excludes active IDs.
+
+**Player time** uses measured area timers when available. An ≈ marks a total
+that also uses intervals between observed game events. A launch, exit, new
+session ID or gap of 30 minutes ends a span. Time after the last event is
+unknown. If the area cannot be inferred, that interval appears as Unassigned.
+The card breaks out measured and estimated seconds. Session and event IDs
+used to calculate the intervals stay in the sync job.
 
 **Copy** prepares Markdown locally for a page, one game or both games. The full
 report includes pooled and platform-specific results. The ranges and platforms
@@ -17,7 +35,7 @@ starting versions over 7, 30 or 90 completed return dates through the latest
 cohort snapshot. Start dates shift by the selected day. First week counts any
 return on days 1–7 after day 7 closes. GameAnalytics remains an iOS UTC archive.
 
-- **Page:** a Vite and Chart.js single-page app, served by Cloudflare Pages.
+- **Page:** a Vite single-page app with SVG charts, served by Cloudflare Pages.
 - **API and sign-in:** Cloudflare Pages Functions in `functions/api/`. The
   password and every key stay on the server.
 - **Data:** one central Supabase Postgres project (`supabase/migrations/`).

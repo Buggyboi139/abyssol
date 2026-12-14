@@ -2702,3 +2702,20 @@
     animation: none;
   }
 }
+#abyssol .picker:has(select:disabled) {
+  cursor: default;
+}
+#abyssol .picker:has(select:disabled) .lucide {
+  display: none;
+}
+#abyssol .detail > summary {
+  overflow-wrap: anywhere;
+}
+#abyssol .detail > summary > b {
+  min-width: 0;
+  font-weight: 550;
+}
+#abyssol .detail > summary > .smallkey {
+  flex-shrink: 0;
+  max-width: 46%;
+}

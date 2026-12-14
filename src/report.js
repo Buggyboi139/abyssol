@@ -206,6 +206,7 @@ export function reportPart(v, page, records) {
       section('Sessions and unique players', {
         ...x.sessions,
         unique: x.unique,
+        uniqueCoverage: x.uniqueCoverage,
         equalWeightDailyMeanSeconds: c.stats.playtime.dailyMean,
       }),
       section('Community', x.community),
@@ -232,6 +233,13 @@ export function reportPart(v, page, records) {
       section('Diagnostics', x.diagnostics),
       section('Source status', v.sync),
     );
+  const panels = { checkout: 'store', loads: 'load', graphics: 'gfx', breakdown: 'funnel' };
+  if (page === 'diagnostics' || Object.hasOwn(panels, page)) {
+    const { load, gfx, store, funnel, ...window } = x.diagnostics || {};
+    if (page === 'diagnostics') chunks.push(section('Regressions', { status: v.alerts_status, alerts: v.alerts }));
+    chunks.push(section('PostHog snapshot', window),
+      section(page, page === 'diagnostics' ? { load, gfx, store, funnel } : x.diagnostics?.[panels[page]]));
+  }
   if (show('bench')) chunks.push(section('References and definitions', x.benchmarks));
   let count = 0,
     events = 0;
@@ -253,10 +261,16 @@ export function reportPart(v, page, records) {
   return { body: chunks.filter(Boolean).join('\n\n'), count, events };
 }
 
-export async function exportReport(options, state, current, slugs, cancelled) {
+export async function exportReport(options, state, current, slugs, cancelled, overview) {
   const { scope, system, days, records } = options;
   const page = scope === 'page' ? state.page : null,
     range = days ? [days] : [7, 30, 90];
+  if (page === 'portfolio') {
+    const o = overview || await api.overview(state.n + 'd');
+    if (o.error) throw new Error('Portfolio unavailable');
+    const body = '# Abyssol · Portfolio · All platforms · ' + o.from + ' to ' + o.to + '\n\n' + section('Overview', o) + '\n';
+    return { body, count: 0, events: 0, bytes: new TextEncoder().encode(body).length, name: 'abyssol-portfolio-' + o.to + '.md' };
+  }
   const games = scope === 'app' ? slugs : [slugs[state.g]];
   const platforms = system === 'all' && scope !== 'page' ? ['all', 'ios', 'android'] : [system];
   const version = state.v === 'all' ? '' : state.v;

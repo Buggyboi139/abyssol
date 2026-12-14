@@ -84,22 +84,29 @@ export function openNotifications({ h, icon }) {
           await paint(); say('Notifications are on for this device.');
         }, 'primary')));
     } else {
-      const kinds = new Set(info.device.kinds || []);
+      let kinds = new Set(info.device.kinds || []);
       kids.push(h('fieldset', { class: 'dlg-kinds' }, h('legend', null, 'Tell this device about'),
         info.kinds.map((k) => {
           const box = h('input', { type: 'checkbox', id: `kind-${k.id}`, checked: kinds.has(k.id), onchange: async () => {
-            box.disabled = true;
-            if (box.checked) kinds.add(k.id); else kinds.delete(k.id);
+            // Each write replaces the whole selection. Serialize edits and only
+            // advance the saved set after the server confirms the change.
+            const controls = body.querySelectorAll('fieldset, .dlg-actions button');
+            controls.forEach(el => { el.disabled = true; });
+            const next = new Set(kinds);
+            if (box.checked) next.add(k.id); else next.delete(k.id);
             try {
-              const r = await api.pushOn(here.sub.toJSON(), [...kinds], deviceName());
+              const r = await api.pushOn(here.sub.toJSON(), [...next], deviceName());
+              kinds = Array.isArray(r?.device?.kinds) ? new Set(r.device.kinds) : next;
               // The database keeps only the kinds it knows: a newer one is dropped until its migration is in.
-              if (box.checked && Array.isArray(r?.device?.kinds) && !r.device.kinds.includes(k.id)) {
-                box.checked = false; kinds.delete(k.id);
+              if (box.checked && !kinds.has(k.id)) {
                 say(k.id === 'alerts' ? 'The database doesn\'t keep this one yet. Until it does, regressions come with Sync problems.' : 'The database doesn\'t keep this one yet.');
               } else say('Saved.');
             }
-            catch (e) { box.checked = !box.checked; say(explain(e)); }
-            box.disabled = false;
+            catch (e) { say(explain(e)); }
+            finally {
+              body.querySelectorAll('.dlg-kinds input').forEach(input => { input.checked = kinds.has(input.id.slice(5)); });
+              controls.forEach(el => { el.disabled = false; });
+            }
           } });
           return h('label', { class: 'dlg-kind', for: `kind-${k.id}` }, box, h('span', null, h('b', null, k.label), h('small', null, k.about)));
         })),

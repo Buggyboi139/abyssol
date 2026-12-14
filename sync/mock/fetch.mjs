@@ -246,9 +246,9 @@ function posthog(u, body, today, now = Date.now()) {
     }
     rows.push([`old-${game}`, 0, null, null, null, 'ios', 'iOS', '', '', [today]]);
     if (q.startsWith('/* active check */')) {
-      const start = addDays(today, -6);
-      return out(['platform', 'players'], plats.map(p => [p,
-        rows.filter(r => r[5] === p && r[9].at(-1) >= start && !r[7].includes('sdk_gphone') && !q.includes("'" + r[0] + "'")).length]));
+      return out(['p', 'n_7d', 'n_30d', 'n_90d'], ['all', ...plats].map(p => [p,
+        ...[7, 30, 90].map(n => rows.filter(r => (p === 'all' || r[5] === p) && r[9].at(-1) >= addDays(today, 1 - n)
+          && !r[7].includes('sdk_gphone') && !q.includes("'" + r[0] + "'")).length)]));
     }
     return out(['id', 'f', 't0', 'd0', 'v', 'plat', 'os', 'ua', 'city', 'days', 'last_ios', 'last_android'],
       rows.map(row => {

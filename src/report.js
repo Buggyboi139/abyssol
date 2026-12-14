@@ -236,6 +236,7 @@ export function reportPart(v, page, records) {
   const panels = { checkout: 'store', loads: 'load', graphics: 'gfx', breakdown: 'funnel' };
   if (page === 'diagnostics' || Object.hasOwn(panels, page)) {
     const { load, gfx, store, funnel, ...window } = x.diagnostics || {};
+    if (page === 'checkout') chunks.push(section('Selected period · checkout', x.store));
     if (page === 'diagnostics') chunks.push(section('Regressions', { status: v.alerts_status, alerts: v.alerts }));
     chunks.push(section('PostHog snapshot', window),
       section(page, page === 'diagnostics' ? { load, gfx, store, funnel } : x.diagnostics?.[panels[page]]));
@@ -268,7 +269,10 @@ export async function exportReport(options, state, current, slugs, cancelled, ov
   if (page === 'portfolio') {
     const o = overview || await api.overview(state.n + 'd');
     if (o.error) throw new Error('Portfolio unavailable');
-    const body = '# Abyssol · Portfolio · All platforms · ' + o.from + ' to ' + o.to + '\n\n' + section('Overview', o) + '\n';
+    const games = o.games.filter(g => slugs.includes(g.game.slug));
+    const portfolio = { ...o, games, nav: games.map(g => g.game),
+      totals: o.totals.map(t => t.id === 'live' ? { ...t, of: games.length } : t) };
+    const body = '# Abyssol · Portfolio · All platforms · ' + o.from + ' to ' + o.to + '\n\n' + section('Overview', portfolio) + '\n';
     return { body, count: 0, events: 0, bytes: new TextEncoder().encode(body).length, name: 'abyssol-portfolio-' + o.to + '.md' };
   }
   const games = scope === 'app' ? slugs : [slugs[state.g]];

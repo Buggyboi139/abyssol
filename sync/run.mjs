@@ -73,7 +73,7 @@ export async function sync({ what = 'all', games = loadGames(), zone = loadZone(
           if (res.diagnostics?.length) {
             try { await store.writeDiagnostics(res.diagnostics.map((d) => ({ game_slug: game.slug, ...d }))); }
             catch (e) {
-              res = { ...res, message: `${res.message || ''}. Diagnostics history not saved: ${e.message}` };
+              res = { ...res, message: `${res.message || ''}. Diagnostics history not saved: ${e?.status ? 'HTTP ' + e.status : 'write unavailable'}. Using the latest snapshot.` };
               if (e?.status !== 404) facts = facts.map((f) => (f.key === 'posthog.diagnostics' ? { ...f, value: { ...f.value, history: 'unsaved' } } : f));
             }
           }
@@ -132,7 +132,15 @@ async function main() {
   // In GitHub Actions the log and the run summary are public when the repository is, so a pull that worked says only
   // how many rows it wrote: the numbers (revenue, players) go to the database alone. SYNC_LOG=full prints them.
   const quiet = !!process.env.GITHUB_ACTIONS && process.env.SYNC_LOG !== 'full';
-  const shown = (status, message) => { const m = String(message || ''); return quiet && status === 'ok' ? (m.includes(':') ? m.split(':')[0] : 'written') : m; };
+  const shown = (status, message) => {
+    const m = String(message || '');
+    if (!quiet) return m;
+    // Error messages can contain private analytics numbers or echoed queries.
+    if (status === 'error') return (m.match(/HTTP \d{3}/)?.[0] || 'Source error') + ' · see dashboard';
+    if (status !== 'ok') return 'skipped';
+    return (m.match(/^\d+ rows(?:, \d+ days)?/)?.[0] || 'written') +
+      (m.includes('Diagnostics history not saved') ? ' · snapshot fallback' : '');
+  };
   const { runs, daily, hourly, facts, diagnostics } = await sync({ ...o, games, env, fetchImpl, queryGameDb, log: (l) => console.log(l), say: (r) => shown(r.status, r.message) });
 
   if (o.dryRun) {

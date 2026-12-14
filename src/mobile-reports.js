@@ -19,9 +19,19 @@ export function mobileReports(ui) {
     (d?.truncated ? info('Partial snapshot · row limit reached') : ''),
   );
 
-  function checkout(d, selection) {
+  function checkout(d, selection, store, range) {
     const s = d?.store;
-    if (!s || s.empty) return empty(s);
+    const steps = Object.fromEntries((store?.steps || []).map(x => [x.key, x.count]));
+    const current = store?.steps?.length ? surface(
+      barhead(platform(selection), range) +
+      figs([['Errors', num(steps.Error || 0)], ['Price taps', num(steps.Tap || 0)], ['Not ready', num(steps.NotReady || 0)]]) +
+      (store.errors?.length ? detail('Products with errors',
+        rows(store.errors, r => mini(r.key, num(r.value))), num(steps.Error)) : '') +
+      (store.not_ready?.length ? detail('Why the store wasn’t ready',
+        rows(store.not_ready, r => mini(r.key, num(r.value))), num(steps.NotReady)) : '') +
+      info('PostHog · including today')
+    ) : surface(barhead(platform(selection), range) + pending('No checkout events reported for this selection'));
+    if (!s || s.empty) return current + empty(s);
     const sh = s.shortage;
     const all = s.both_platforms ? info('Both platforms · totals and checkout steps') : '';
     const sku = (r, reason) => detail(
@@ -30,7 +40,7 @@ export function mobileReports(ui) {
         r.sheet_secs_p50 != null && 'Median sheet time ' + time(r.sheet_secs_p50)].filter(Boolean).join(' · '),
       counted(r.n, 'event'),
     );
-    return (
+    return current + (
       surface(
         barhead('Checkout errors', period(d)) + all +
         figs([['Error rate', pct(s.error_rate)], ['Errors', num(s.errors)], ['Price taps', num(s.attempts)]]) +
@@ -72,7 +82,7 @@ export function mobileReports(ui) {
     const d = data.extras.diagnostics;
     return surface(barhead('Regressions', period(d)) + alerts(data)) +
       surface(
-        entry('Checkout errors', pct(d?.store?.error_rate), 'Errors per price tap · both platforms', 'checkout') +
+        entry('Checkout errors', pct(d?.store?.error_rate), 'Errors per price tap · ' + (d?.store?.both_platforms ? 'Both platforms' : platform(data.platform)), 'checkout') +
         entry('Load time', time(d?.load?.first?.p90), 'First launch · P90', 'loads') +
         entry('Graphics health', pct(d?.gfx?.loss_rate), 'Losses while loading or playing', 'graphics') +
         entry('First steps', '', 'Device and version breakdown', 'breakdown'),
@@ -143,7 +153,7 @@ export function mobileReports(ui) {
     const r = o.revenue_by_game;
     const metric = x => mini(x.label, fmt(x.value, x.format), '', change(x.delta));
     return surface(barhead('Portfolio totals', span(o.from, o.to)) + rows(o.totals, metric)) +
-      rows(o.games, g => {
+      rows(o.games.filter(g => slugs.includes(g.game.slug)), g => {
         const id = slugs.indexOf(g.game.slug);
         return surface(
           barhead(g.game.name, g.state_label) +

@@ -246,3 +246,27 @@ test('the page judges with what the push keeps firing, so a rule between its thr
   const r = { ...raw(), facts: { 'alerts.state': { value: { v: 2, rev: 3, firing } } } };
   expect(buildGame(r, { range: '30d', now: NOW, diagnostics: snap }).alerts.map((a) => a.id).sort()).toEqual(['android|load_first_p90', 'ios|load_first_p90']);
 });
+
+test('the latest complete fact supplies all panels if history is absent, stale or briefly unreachable', () => {
+  const snapshot = snapOf(full(TO), full(PREV_TO));
+  const game = { ...raw(), facts: { 'posthog.diagnostics': { value: { snapshot } } } };
+  for (const diagnostics of [null, { unavailable: true }, { sections: {} }, snapOf(full(PREV_TO))]) {
+    const v = buildGame(game, { range: '30d', now: NOW, diagnostics });
+    expect(v.alerts_status).toBe('ok');
+    expect(v.extras.diagnostics).toMatchObject({ to: TO, prev_to: PREV_TO, players: 640 });
+    expect(v.extras.diagnostics.store.errors).toBe(4);
+    expect(v.extras.diagnostics.load.first.p90).toBe(14);
+  }
+  const history = snapOf({ ...full(TO), store: store(TO, { error: 17 }) });
+  expect(buildGame(game, { range: '30d', now: NOW, diagnostics: history }).extras.diagnostics.store.errors).toBe(17);
+});
+
+test('checkout keeps selected-range product and availability counts separate from the diagnostic window', () => {
+  const game = raw({ platform: 'android' });
+  Object.assign(game.totals, { 'posthog.store:Tap': tot(9), 'posthog.store:Error': tot(2),
+    'posthog.store_error:product': tot(2), 'posthog.store:NotReady': tot(3), 'posthog.store_notready:loading': tot(3) });
+  const v = buildGame(game, { range: '30d', now: NOW });
+  expect(v.extras.store.errors).toEqual([{ key: 'product', value: 2 }]);
+  expect(v.extras.store.not_ready).toEqual([{ key: 'loading', value: 3 }]);
+  expect(v.extras.diagnostics.store.empty.badge).toBe('No snapshot yet');
+});

@@ -249,7 +249,12 @@ test('a database without the diagnostics table loses the history and nothing els
   expect(runs[0].status).toBe('ok');
   expect(runs[0].message).toMatch(/Diagnostics history not saved: HTTP 404/);
   expect((await pg.query(`select count(*)::int as n from metrics_daily where game_slug = 'pearl-tide' and source = 'posthog'`)).rows[0].n).toBeGreaterThan(100);
-  expect((await rpc(pg, 'dashboard_fact', { p_slug: 'pearl-tide', p_key: 'posthog.diagnostics' })).v).toBe(1);
+  const fact = await rpc(pg, 'dashboard_fact', { p_slug: 'pearl-tide', p_key: 'posthog.diagnostics' });
+  expect(fact.v).toBe(1);
+  expect(fact.snapshot.sections.store.value.by_platform.android).toMatchObject({ tap: 2, error: 1, not_ready: 0 });
+  expect(fact.snapshot.sections.load.day).toBe(fact.today);
+  expect(fact.snapshot.prev.load.value.to).toBe(fact.snapshot.prev.load.day);
+  expect(Date.parse(fact.today) - Date.parse(fact.snapshot.prev.load.day)).toBe(14 * DAYMS);
 });
 
 test('a release missing from on_sale is named in the run, and iOS takes its time from the listing until config has it', async () => {

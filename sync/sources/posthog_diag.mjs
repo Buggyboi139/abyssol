@@ -13,7 +13,7 @@
 //   - fact posthog.diagnostics (v 1): the readout's clock (as_of, which holds the next run off for EVERY), who
 //     was left out, and for each of the dashboard's ranges, each live platform and `all`, this period and the
 //     one before (`ranges`), and the last 24 hours against the 7 days before them and the newest version against
-//     the one before (`watch`). Nothing on the dashboard reads `ranges` or `watch` yet.
+//     the one before (`watch`). The snapshot keeps the panels usable without the optional history RPC.
 //
 // Three queries, each tagged with a comment the mock routes on: diag:players, diag:events (paged) and diag:lost.
 // The events page by a cursor on (timestamp, uuid), never OFFSET: PostHog refuses any OFFSET (OFFSET 0 included)
@@ -121,14 +121,15 @@ export function prepare({ players: rawPlayers, events: rawEvents, lost: rawLost 
     // The evidence the cohorts judge by (sync/sources/posthog.mjs): what the first-launch event said, where there is
     // one, so the two never disagree about a player; else the latest seen.
     const first = (a, b) => (f && clean(a) ? clean(a) : clean(b));
-    const platform = platformFrom(first(x.plat0, x.plat), first(x.os0, x.os));
+    const decision = rules.decisions?.get(String(x.id));
+    const platform = decision?.platform || platformFrom(first(x.plat0, x.plat), first(x.os0, x.os));
     if (!live.has(platform)) continue;
     const t0 = f ? ms(x.t0) : NaN, v0 = f ? clean(x.v0) : '', version = clean(x.version);
     const screen = screenOf(x.screen), id = String(x.id);
-    const why = verdict({ id, platform, version: v0 || version, t0: Number.isFinite(t0) ? t0 : undefined, ua: first(x.ua0, x.ua), city: first(x.city0, x.city) }, rules);
+    const why = decision?.why || verdict({ id, platform, version: v0 || version, t0: Number.isFinite(t0) ? t0 : undefined, ua: first(x.ua0, x.ua), city: first(x.city0, x.city) }, rules);
     if (why !== 'player') {
       excluded[why] = (excluded[why] || 0) + 1;
-      if (why === 'unlisted') unlisted.add(`${platform === 'ios' ? 'iOS' : 'Android'} ${v0 || version}`);
+      if (why === 'unlisted') unlisted.add(`${platform === 'ios' ? 'iOS' : 'Android'} ${decision?.version || v0 || version}`);
       continue;
     }
     const country = clean(x.country).toUpperCase();
@@ -425,7 +426,8 @@ export function sectionsOf(blocks, { platforms, head, cfg, lostSplit = true }) {
     },
     funnel: { ...head, first_secs: cfg.first_minutes * 60, first_event: cfg.first_event, groups: views.flatMap((p) => blocks[p].parts.groups), stuck: A.stuck },
     store: {
-      ...head, funnel: A.funnel, errors: each('errors').sort((a, b) => b.n - a.n), not_ready: each('not_ready').sort((a, b) => b.n - a.n),
+      ...head, funnel: A.funnel, by_platform: Object.fromEntries(plats.map(p => [p, blocks[p].parts.funnel])),
+      errors: each('errors').sort((a, b) => b.n - a.n), not_ready: each('not_ready').sort((a, b) => b.n - a.n),
       reasons: views.filter((p) => blocks[p]).flatMap((p) => blocks[p].parts.reasons), shortage: A.shortage,
     },
   };
@@ -481,15 +483,23 @@ export function build(raw, { rules, platforms, today, now, zone, cfg, truncated 
     watch[p] = { cur: scalars(cur, { classes, step }), base: scalars(base, { classes, step }), version };
   }
 
-  const from = addDays(today, -(W - 1)), wStart = dayStart(from, zone);
-  const blocks = Object.fromEntries(views.map((p) => [p, m({ from: wStart, platform: p, detail: true })]));
-  const head = { as_of: asOf, zone, from, to: today, window_days: W, players: blocks.all.players, excluded: S.excluded, truncated };
-  const values = sectionsOf(blocks, { platforms, head, cfg, lostSplit: raw.lost_ok !== false });
-  const snapshots = SECTIONS.map((section) => ({ section, window_days: W, day: today, value: values[section] }));
+  // Reuse the event scan for a matched previous window. Keep only aggregates in
+  // the fact, never player IDs. The history table remains the source of record.
+  const windowEnding = (day, to) => {
+    const from = addDays(day, 1 - W), start = dayStart(from, zone);
+    const blocks = Object.fromEntries(views.map((p) => [p, m({ from: start, to, platform: p, detail: true })]));
+    const head = { as_of: asOf, zone, from, to: day, window_days: W, players: blocks.all.players, excluded: S.excluded, truncated };
+    const values = sectionsOf(blocks, { platforms, head, cfg, lostSplit: raw.lost_ok !== false });
+    return Object.fromEntries(SECTIONS.map(k => [k, { day, value: values[k] }]));
+  };
+  const sections = windowEnding(today, end);
+  const prev = truncated ? {} : windowEnding(addDays(today, -W), dayStart(addDays(today, 1 - W), zone));
+  const snapshot = { window_days: W, sections, prev: prev.load?.value.players ? prev : {} };
+  const snapshots = SECTIONS.map(section => ({ section, window_days: W, ...sections[section] }));
   const fact = {
     v: VERSION, as_of: asOf, zone, today, window_days: W, first_secs: cfg.first_minutes * 60, first_event: cfg.first_event,
     players: S.who.size, excluded: S.excluded, unlisted: [...S.unlisted].sort(), truncated, ...(notes.length ? { notes } : {}), ...(onSale ? { on_sale: onSale } : {}),
-    ranges, watch,
+    ranges, watch, snapshot,
   };
   return { fact, snapshots, unlisted: [...S.unlisted] };
 }

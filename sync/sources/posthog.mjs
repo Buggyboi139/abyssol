@@ -81,7 +81,7 @@ export async function run(ctx) {
     try { const l = await ctx.fact('listing.ios'); if (l?.version && l.version_released && !onSale.ios?.[l.version]) onSale.ios = { ...(onSale.ios || {}), [l.version]: l.version_released }; }
     catch { /* config alone */ }
   }
-  const rules = { listed, onSale, cities }, unlisted = new Set();
+  const rules = { listed, onSale, cities, decisions: new Map() }, unlisted = new Set();
   const SKIP = Symbol('skip');
   const step = async (name, fn) => { try { if ((await fn()) === SKIP) skipped.push(name); else okCount++; } catch (e) { failed.push(`${name}: ${e.message}`); } };
 
@@ -103,13 +103,15 @@ export async function run(ctx) {
     const cz = C.zone || 'America/Chicago', first = C.first_event || 'FTUE:01_Loaded';
     if (!/^[A-Za-z0-9_+\-/]+$/.test(cz) || /['\\]/.test(first)) throw new Error('config/games.json: posthog.cohorts has characters a query cannot hold');
     const F = `event = '${first}'`, CD = `toDate(toTimeZone(timestamp, '${cz}'))`;
-    // First-launch evidence for cohorts, latest device evidence for older
-    // installs. Freeze each page at the same instant, including the active counts.
+    // Pair the earliest known build with its own timestamp for installs
+    // without a first-launch event. Never compare an upgrade to an older visit.
+    const versioned = "notEmpty(coalesce(toString(properties.app_version), ''))";
+    const earliest = `minIf(timestamp, ${versioned}) as seen_from, argMinIf(toString(properties.app_version), timestamp, ${versioned}) as seen_version`;
     const latest = ['ios', 'android'].map(p => `maxIf(timestamp, ${PF} = '${p}') as last_${p}`).join(', ');
     const r = [];
     let cursor = null;
     for (;;) {
-      const page = await hogql(`select distinct_id as id, countIf(${F}) as f, minIf(timestamp, ${F}) as t0, toString(toDate(toTimeZone(minIf(timestamp, ${F}), '${cz}'))) as d0, argMinIf(toString(properties.app_version), timestamp, ${F}) as v, argMinIf(${P}, timestamp, ${F}) as plat, argMinIf(toString(properties.$os), timestamp, ${F}) as os, argMinIf(toString(properties.$raw_user_agent), timestamp, ${F}) as ua, argMinIf(toString(properties.$geoip_city_name), timestamp, ${F}) as city, argMax(${P}, timestamp) as recent_plat, argMax(toString(properties.$os), timestamp) as recent_os, argMax(toString(properties.app_version), timestamp) as recent_v, argMax(toString(properties.$raw_user_agent), timestamp) as recent_ua, argMax(toString(properties.$geoip_city_name), timestamp) as recent_city, ${latest}, arrayMap(x -> toString(x), groupUniqArray(${CD})) as days from events where ${cursor == null ? '' : 'distinct_id > ' + quote(cursor) + ' and '}timestamp < ${at(now)} group by distinct_id order by distinct_id limit ${ROW_CAP}`);
+      const page = await hogql(`select distinct_id as id, countIf(${F}) as f, minIf(timestamp, ${F}) as t0, toString(toDate(toTimeZone(minIf(timestamp, ${F}), '${cz}'))) as d0, argMinIf(toString(properties.app_version), timestamp, ${F}) as v, argMinIf(${P}, timestamp, ${F}) as plat, argMinIf(toString(properties.$os), timestamp, ${F}) as os, argMinIf(toString(properties.$raw_user_agent), timestamp, ${F}) as ua, argMinIf(toString(properties.$geoip_city_name), timestamp, ${F}) as city, argMax(${P}, timestamp) as recent_plat, argMax(toString(properties.$os), timestamp) as recent_os, argMax(toString(properties.app_version), timestamp) as recent_v, argMax(toString(properties.$raw_user_agent), timestamp) as recent_ua, argMax(toString(properties.$geoip_city_name), timestamp) as recent_city, ${earliest}, ${latest}, arrayMap(x -> toString(x), groupUniqArray(${CD})) as days from events where ${cursor == null ? '' : 'distinct_id > ' + quote(cursor) + ' and '}timestamp < ${at(now)} group by distinct_id order by distinct_id limit ${ROW_CAP}`);
       r.push(...page);
       if (page.length < ROW_CAP) break;
       const next = page.at(-1).id;
@@ -123,8 +125,10 @@ export async function run(ctx) {
       const started = +x.f > 0;
       const evidence = k => (started && clean(x[k])) || clean(x['recent_' + k]) || clean(x[k]);
       const p = platformFrom(evidence('plat'), evidence('os'));
-      const v = evidence('v'), t0 = started ? ms(x.t0) : undefined;
+      const seenVersion = !started && clean(x.seen_version);
+      const v = seenVersion || evidence('v'), t0 = started ? ms(x.t0) : seenVersion ? ms(x.seen_from) : undefined;
       const why = live.has(p) ? verdict({ id: x.id, platform: p, version: v, t0, ua: evidence('ua'), city: evidence('city') }, rules) : 'inactive';
+      rules.decisions.set(String(x.id), { why, platform: p, version: v });
       activity.push({ last_ios: x.last_ios, last_android: x.last_android, reason: why, started, platform: p, version: v });
       if (why !== 'player') {
         rejected.push(x.id);
@@ -144,19 +148,23 @@ export async function run(ctx) {
 
   if (!eligible) return { status: 'error', message: failed.join('; ') };
 
-  // Check the busiest view independently against distinct IDs in just its
-  // seven Pacific dates. No identifiers or totals are printed to CI logs.
+  // Verify each rolling count independently. Group on the store and on 'all'
+  // so an ID that appears in both stores only counts once in the combined view.
   await step('players', async () => {
     const snapshot = facts.find(f => f.key === 'posthog.players').value;
-    const begin = at(dayStart(addDays(today, -6), zone));
-    const check = await hogql(`/* active check */ select platform, count() as players from (select distinct_id, ${PF} as platform from events where ${eligible} and timestamp >= ${begin} and timestamp < ${at(now)} group by distinct_id, platform) group by platform limit 10`);
-    const totals = new Map(check.map(x => [x.platform, Number(x.players)]));
-    for (const p of platforms) {
-      const bucket = snapshot.coverage['7d'][p];
-      bucket.verified = snapshot.ranges['7d'][p] === (totals.get(p) ?? 0);
+    const windows = Object.entries(RANGES);
+    const since = n => at(dayStart(addDays(today, 1 - n), zone));
+    const counts = windows.map(([k, n]) => `countIf(last_seen >= ${since(n)}) as n_${k}`).join(', ');
+    const stores = platforms.map(quote).join(', ');
+    const check = await hogql(`/* active check */ select p, ${counts} from (select distinct_id, arrayJoin([${PF}, 'all']) as p, max(timestamp) as last_seen from events where ${eligible} and ${PF} in (${stores}) and timestamp >= ${since(Math.max(...Object.values(RANGES)))} and timestamp < ${at(now)} group by distinct_id, p) group by p limit 10`);
+    const totals = new Map(check.map(x => [x.p, x]));
+    let mismatch = false;
+    for (const [k] of windows) for (const p of ['all', ...platforms]) {
+      const bucket = snapshot.coverage[k][p];
+      bucket.verified = snapshot.ranges[k][p] === Number(totals.get(p)?.['n_' + k] ?? 0);
+      if (!bucket.verified) mismatch = true;
     }
-    snapshot.coverage['7d'].all.verified = platforms.every(p => snapshot.coverage['7d'][p].verified);
-    if (!snapshot.coverage['7d'].all.verified) throw new Error('Active counts differ from the seven-day PostHog cross-check');
+    if (mismatch) throw new Error('Active counts differ from the PostHog cross-check');
   });
 
   // Daily active users and sessions. A session is PostHog's $session_id, or,
@@ -329,7 +337,7 @@ export async function run(ctx) {
   let diag = [];
   await step('diagnostics', async () => {
     const last = ctx.fact ? await ctx.fact('posthog.diagnostics').catch(() => null) : null;
-    if (last?.as_of && last.history !== 'unsaved' && last.today === today && now - Date.parse(last.as_of) < EVERY) return SKIP;
+    if (last?.snapshot?.sections && last.as_of && last.history !== 'unsaved' && last.today === today && now - Date.parse(last.as_of) < EVERY) return SKIP;
     const out = await diagnostics({ game, hogql, P, at, today, now, zone, platforms, rules, onSale });
     facts.push(out.fact); diag = out.snapshots;
     for (const v of out.unlisted) unlisted.add(v);
@@ -340,6 +348,6 @@ export async function run(ctx) {
   const dau = daily.filter((r) => r.platform === 'all' && r.metric_key === 'dau');
   const avg = dau.length ? dau.reduce((a, r) => a + r.metric_value, 0) / dau.length : 0;
   const lag = unlisted.size ? `. No on-sale time for ${[...unlisted].join(', ')}: its players are left out (config/games.json, posthog.cohorts.on_sale)` : '';
-  const incomplete = failed.some(x => /^(actives|play_time|session_length|players|retention|stories):/.test(x));
+  const incomplete = failed.some(x => /^(actives|play_time|session_length|players|retention|stories|diagnostics):/.test(x));
   return { status: incomplete ? 'error' : 'ok', write: incomplete, daily, hourly, facts, diagnostics: diag, message: `${daily.length + hourly.length} rows, ${days} days: ${avg.toFixed(1)} average DAU${lag}${failed.length ? '. Failed: ' + failed.join('; ') : ''}` };
 }

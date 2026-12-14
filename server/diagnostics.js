@@ -48,6 +48,15 @@ const dayOf = (snap, name, which = 'sections') => dateOnly(obj(obj(obj(snap)?.[w
 /** Whether the answer holds any section at all. */
 export const hasSection = (snap) => ['load', 'graphics', 'funnel', 'store'].some((k) => section(snap, k));
 
+// A sync can write the fact while the history function is missing, down or
+// behind. Prefer the table for an equally recent snapshot and its real history.
+export function latestSnapshot(history, fallback) {
+  const stamp = s => Date.parse(section(s, 'load')?.as_of) || 0;
+  if (!hasSection(fallback) || !stamp(fallback)) return history;
+  if (!hasSection(history) || stamp(fallback) > stamp(history)) return fallback;
+  return history;
+}
+
 /**
  * Whether the snapshot holds anything of one platform's own (its loads, launches, funnel groups, devices or store
  * rows): a platform still in review shows nothing borrowed from the one that is live.
@@ -221,7 +230,8 @@ function funnelView(cur, prev, platform, live, none) {
 }
 
 function storeView(cur, prev, platform, none) {
-  const f = obj(cur.funnel) || {}, fb = obj(prev?.funnel);
+  const own = obj(cur.by_platform?.[platform]);
+  const f = own || obj(cur.funnel) || {}, fb = own ? obj(prev?.by_platform?.[platform]) : obj(prev?.funnel);
   const taps = count(f.tap), errors = count(f.error), tapsBefore = fb ? count(fb.tap) : 0;
   const rate = taps > 0 ? errors / taps : null, rateBefore = tapsBefore > 0 ? count(fb.error) / tapsBefore : null;
   const steps = STORE_STEPS.filter(([k]) => count(f[k]) > 0).map(([key, label]) => ({ key, label, count: count(f[key]) }));
@@ -243,8 +253,8 @@ function storeView(cur, prev, platform, none) {
     delta_error: change(rate, rateBefore, taps >= DELTA_MIN.taps && tapsBefore >= DELTA_MIN.taps, { pp: true, upGood: false }),
     error_rows: errorRows, not_ready: notReady, reasons: reasonsOf(cur, platform).slice(0, 10),
     unknown_reasons: errorRows.length > 0 && errorRows.every((r) => !r.reason), shortage,
-    // The funnel's counts are over both platforms; the error rows are the platform's own.
-    both_platforms: platform !== 'all',
+    // Older snapshots had no per-platform checkout totals.
+    both_platforms: platform !== 'all' && !own,
   };
 }
 

@@ -989,7 +989,11 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
       (c.pending ? info(badge('Partial') + ' ' + counted(c.pending, 'player') +
         ' excluded pending release dates · ' + c.versions.join(', ')) : '') +
       detail('Who counts', 'One PostHog ID per player · Pacific time, including today. Across both stores a player counts once.' +
-        mini('Seen', num(c.observed)) + mini('Excluded', num(c.excluded), 'Tests, review or unverified releases') +
+        mini('Seen', num(c.observed)) + mini('Excluded', num(c.excluded), c.reasons ? [
+          ['review', 'Review or pre-release'], ['listed', 'Excluded devices'], ['emulator', 'Emulators'],
+          ['inactive', 'Inactive platform'], ['unlisted', 'Unverified builds'],
+        ].filter(([key]) => c.reasons[key]).map(([key, label]) => label + ' · ' + num(c.reasons[key])).join(' / ') :
+          'Tests, review or unverified releases') +
         mini('Unique players', num(X.unique)) +
         (c.without_start ? mini('Included without a first launch', num(c.without_start), 'Activity only') : '') +
         info((c.verified ? 'Cross-checked · ' : '') + 'Synced ' + clock(c.as_of)), 'PostHog');
@@ -1367,7 +1371,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
     return reports.portfolio(safe(overview));
   }
   const pages = {
-    checkout: () => backHeader(names.checkout) + reports.checkout(X.diagnostics, S.p),
+    checkout: () => backHeader(names.checkout) + reports.checkout(X.diagnostics, S.p, X.store, liveRange()),
     breakdown: () => backHeader(names.breakdown) + reports.breakdown(X.diagnostics),
     diagnostics: () => backHeader(names.diagnostics) + reports.diagnostics(data),
     loads: () => backHeader(names.loads) + reports.loads(X.diagnostics),
@@ -1524,7 +1528,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
     const same = view.dataset.page === S.page;
     livePlot = null;
     view.dataset.page = S.page;
-    view.setAttribute('aria-label', names[S.page] + ' details');
+    view.setAttribute('aria-label', names[S.page].endsWith(' details') ? names[S.page] : names[S.page] + ' details');
     view.innerHTML =
       (R.partial && ['ret', 'bench'].includes(S.page)
         ? surface(entry('Partial retention', '', 'Check coverage & sync status', 'sync', 'triangle-alert'))

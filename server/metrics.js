@@ -8,7 +8,7 @@ import { dayIn, zoneName } from './zone.js';
 import { installSeries, windows } from './windows.js';
 import { cohortChart, retentionWindow, keptAll } from './cohorts.js';
 import { change } from './change.js';
-import { buildDiagnostics, hasSection, hasPlatform } from './diagnostics.js';
+import { buildDiagnostics, hasSection, hasPlatform, latestSnapshot } from './diagnostics.js';
 import { evaluate } from './alerts.js';
 
 export const ZONE = config.timezone || 'UTC';
@@ -422,7 +422,11 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   extras.play = terms.length || campaigns.length ? { terms, campaigns } : null;
   const STORE = [['Open', 'Opened the store'], ['Tap', 'Tapped a price'], ['Sheet', 'Purchase sheet'], ['Bought', 'Bought'], ['Cancel', 'Cancelled'], ['Pending', 'Pending'], ['Error', 'Error'], ['NotReady', 'Store not ready']];
   const store = Object.fromEntries(byPrefix('posthog.store:').map((s) => [s.key, s.value]));
-  extras.store = STORE.some(([k]) => store[k] > 0) ? { steps: STORE.filter(([k]) => store[k] != null).map(([k, label]) => ({ key: k, label, count: store[k] })) } : null;
+  extras.store = STORE.some(([k]) => store[k] > 0) ? {
+    steps: STORE.filter(([k]) => store[k] != null).map(([k, label]) => ({ key: k, label, count: store[k] })),
+    errors: byPrefix('posthog.store_error:').filter(r => r.value > 0),
+    not_ready: byPrefix('posthog.store_notready:').filter(r => r.value > 0),
+  } : null;
 
   // Graphics level: each player once, at the level they last settled on in the range (the posthog.gfx fact). The
   // daily rows count a player again every day they play, so without the fact they are shown as player-days.
@@ -487,7 +491,8 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   // A view that isn't live has no panels for them, unless a forced sync wrote a snapshot of its own anyway: a platform
   // in review never shows the live platform's figures under its name.
   // `diagnostics` is dashboard_diagnostics's answer, null where there is none to read, or {unavailable} when the read failed.
-  const unreadable = !!diagnostics?.unavailable, snap = unreadable ? null : diagnostics;
+  const latest = latestSnapshot(diagnostics, raw.facts?.['posthog.diagnostics']?.value?.snapshot);
+  const unreadable = !!latest?.unavailable, snap = unreadable ? null : latest;
   extras.diagnostics = state === 'live' || (hasSection(snap) && (platform === 'all' || hasPlatform(snap, platform))) ? buildDiagnostics(snap, { platform, live: live.length ? live : ['ios', 'android'], why, unavailable: unreadable }) : null;
   // The page judges with what the push keeps firing (alerts.state), so a rule between its clear and fire thresholds
   // reads the same on the page as on the phone.

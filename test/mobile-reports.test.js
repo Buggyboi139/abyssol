@@ -76,25 +76,31 @@ test('the Android 1.3.13 cutoff separates pre-release devices from real players'
 });
 
 test('no day zero keeps a returning player in activity only, known testers stay excluded, cross-check mismatches surface', async () => {
-  const group = ['returning', 'owner', 'emulated'];
+  const group = ['returning', 'owner', 'emulated', 'review'];
   const perform = n => run({
     ...period, days:7, game: loadGames()[0],
     env: { PEARL_TIDE_POSTHOG_PROJECT_ID:'demo', POSTHOG_PERSONAL_API_KEY:'demo', PEARL_TIDE_POSTHOG_EXCLUDE:'owner' },
     fetchImpl: async (_, opts) => {
       const q = JSON.parse(opts.body).query.query;
       if (q.includes(' as d0,')) return Response.json({
-        columns:['id','f','recent_plat','recent_v','recent_ua','last_android'],
-        results:group.map(id => [id, 0, 'android', '1.3.13', id==='emulated'?'sdk_gphone':'device', now - 100]),
+        columns:['id','f','recent_plat','recent_v','recent_ua','last_android','seen_version','seen_from'],
+        results:group.map(id => [id, 0, 'android', '1.3.13', id==='emulated'?'sdk_gphone':'device', now - 100,
+          id==='review' ? '1.3.13' : '1.3.12', '2026-12-04T22:00:00Z']),
       });
       if (q.startsWith('/* active check */')) {
-        expect(q).toContain("not in ('owner', 'emulated')");
-        return Response.json({ columns:['platform','players'], results:[['android',n]] });
+        expect(q).toContain("not in ('owner', 'emulated', 'review')");
+        return Response.json({ columns:['p','n_7d','n_30d','n_90d'], results:[['android',n,1,1],['all',1,1,1]] });
       }
       return Response.json({ columns:[], results:[] });
     },
   });
   const ok = await perform(1);
-  expect(ok.facts.find(x => x.key === 'posthog.players').value.coverage['7d'].android).toMatchObject({ verified:true, without_start:1 });
+  expect(ok.status).toBe('ok');
+  const coverage = ok.facts.find(x => x.key === 'posthog.players').value.coverage;
+  for (const range of ['7d', '30d', '90d']) {
+    expect(coverage[range].android).toMatchObject({ verified:true, without_start:1, reasons:{ review:1, listed:1, emulator:1 } });
+    expect(coverage[range].all.verified).toBe(true);
+  }
   expect(ok.facts.find(x => x.key === 'posthog.cohorts').value.players).toEqual([]);
   expect((await perform(2)).status).toBe('error');
 });

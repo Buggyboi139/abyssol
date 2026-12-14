@@ -2,16 +2,15 @@
 // dashboard draws: KPI cards, chart series, sync badges, and, wherever there is
 // nothing to draw, a short reason instead of an empty chart. Days are days in
 // the reporting time zone (config/games.json), the same for every source.
-import config from '../config/games.json';
 import bench from '../config/benchmarks.json';
-import { dayIn, zoneName } from './zone.js';
+import { REPORT_ZONE, dayIn, dayStart, zoneName } from './zone.js';
 import { installSeries, windows } from './windows.js';
 import { cohortChart, retentionWindow, keptAll } from './cohorts.js';
 import { change } from './change.js';
 import { buildDiagnostics, hasSection, hasPlatform, latestSnapshot } from './diagnostics.js';
 import { evaluate } from './alerts.js';
 
-export const ZONE = config.timezone || 'UTC';
+export const ZONE = REPORT_ZONE;
 
 export const RANGES = { '7d': 7, '30d': 30, '90d': 90 };
 export const PLATFORMS = ['all', 'ios', 'android'];
@@ -74,7 +73,16 @@ const STABILITY_RULE = 'Unclean exits over sessions, from PostHog. The crash rat
 export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = null, version = "" } = {}) {
   const g = raw.game, platform = PLATFORMS.includes(raw.platform) ? raw.platform : 'all';
   const from = raw.from, to = raw.to, days = dates(from, to), n = days.length;
-  const game = gameInfo(g), zone = g.config?.timezone || ZONE;
+  const game = gameInfo(g), zone = ZONE;
+  // A still-open tab can cross midnight before the next sync. Never relabel
+  // a previous day's snapshot (or an old Pacific snapshot) as today's data.
+  const currentFact = (key) => {
+    const f = raw.facts?.[key]?.value;
+    if (!f || (f.zone && f.zone !== zone)) return null;
+    const stamp = Date.parse(f.as_of);
+    const date = f.today || (Number.isFinite(stamp) && dayIn(stamp, zone));
+    return date && date !== to ? null : f;
+  };
   const state = platform === 'all' ? g.status : game.platforms[platform].status;
   const sync = syncBadges(raw, now), syncBy = Object.fromEntries(sync.map((s) => [s.source, s]));
   const totals = raw.totals || {}, T = (k) => totals[k] || null, P = (k) => raw.prev?.[k] || null;
@@ -251,6 +259,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   // Everyone who has bought over everyone who has played, all time, from RevenueCat's live count: a purchase counts
   // the moment it is made, however new the player. The 7-day cohorts stand in only where there is no live count.
   const rcLive = raw.facts?.['revenuecat.live']?.value?.[platform] || null;
+  const rcCurrent = currentFact('revenuecat.live') && rcLive?.today?.date === to ? rcLive : null;
   const young = syncBy.revenuecat?.state !== 'error' && rcLive?.customers > 0 && rcLive.unique_payers != null && rcLive.complete !== false ? { rate: (rcLive.unique_payers || 0) / rcLive.customers, paying: rcLive.unique_payers || 0, size: rcLive.customers, young: true } : null;
   const conv = syncBy.revenuecat?.state === 'error' ? null : young || paid7(), convPrev = paid7(n);
   kpis.push({
@@ -409,7 +418,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   charts.products = items.length ? { items } : { empty: rev ? { kind: 'none', badge: 'No sales in this range', text: '' } : why(['revenuecat']) };
 
   // ---- Extras, shown only when there is something to show ----
-  const extras = { receipts: { today: line('revenuecat.webhook_sales')?.at(-1) ?? null, gross: line('revenuecat.webhook_gross')?.at(-1) ?? null }, analysis, retention, conversion: { lifetime: young, first7: paid7(), payers: rcLive?.payers_by_range?.[range] ?? null, complete: syncBy.revenuecat?.state === 'error' ? false : rcLive?.complete ?? null } };
+  const extras = { receipts: { today: line('revenuecat.webhook_sales')?.at(-1) ?? null, gross: line('revenuecat.webhook_gross')?.at(-1) ?? null }, analysis, retention, conversion: { lifetime: young, first7: paid7(), payers: rcCurrent?.payers_by_range?.[range] ?? null, complete: syncBy.revenuecat?.state === 'error' ? false : rcLive?.complete ?? null } };
   // Google Play's listing visitors and installs by search term and by UTM-tagged link, the most visitors first.
   const sources = (kind) => {
     const m = new Map(), of = (k) => m.get(k) || m.set(k, { name: k.replace(/_/g, ' '), visitors: 0, installs: 0 }).get(k);
@@ -430,7 +439,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
 
   // Graphics level: each player once, at the level they last settled on in the range (the posthog.gfx fact). The
   // daily rows count a player again every day they play, so without the fact they are shown as player-days.
-  const gfxOnce = raw.facts?.['posthog.gfx']?.value?.ranges?.[range]?.[platform] || null;
+  const gfxOnce = currentFact('posthog.gfx')?.ranges?.[range]?.[platform] || null;
   const gfx = (gfxOnce ? Object.entries(gfxOnce).map(([key, value]) => ({ key, value: +value || 0 })) : byPrefix('posthog.gfx_level:')).filter((s) => s.value > 0).sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }));
   const gfxAll = gfx.reduce((a, s) => a + s.value, 0);
   extras.gfx = gfxAll > 0 ? { unit: gfxOnce ? 'players' : 'player-days', levels: gfx.map((s) => ({ level: s.key, players: s.value, share: s.value / gfxAll })) } : null;
@@ -457,7 +466,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
     label: game.community_label || 'Community',
     tiles: [
       { label: 'Players', value: players.last, format: 'int' },
-      { label: 'Active, last 7 days', value: T('supabase_game.community_active_players_7d')?.last ?? null, format: 'int' },
+      { label: 'Active, last 7 days', value: line('supabase_game.community_active_players_7d')?.at(-1) ?? null, format: 'int' },
       { label: 'Entries this week', value: T('supabase_game.community_weekly_entries')?.last ?? null, format: 'int' },
     ],
   } : null;
@@ -504,9 +513,9 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   const loads = T('posthog.loads');
   if (loads?.sum > 0 && !diagLoad) more.push({ label: 'Average load time', value: (T('posthog.load_secs')?.sum || 0) / loads.sum, format: 'secs', source: 'PostHog' });
   // Session length, from the posthog.sessions fact: a median can't be added up from days, so the sync works both out for each range.
-  const sess = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
+  const sess = currentFact('posthog.sessions')?.ranges?.[range]?.[platform];
   extras.sessions = sess || null;
-  const active = raw.facts?.['posthog.players']?.value;
+  const active = currentFact('posthog.players');
   const coverage = active?.coverage?.[range]?.[platform];
   extras.unique = active?.today === to ? active.ranges?.[range]?.[platform] ?? null : null;
   extras.uniqueCoverage = coverage && active.today === to ? { ...coverage, as_of: active.as_of, zone: active.zone } : null;
@@ -534,7 +543,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   extras.stories = tales.length ? { as_of: told.as_of, since: told.since, limit: told.limit, ftue_steps: lastStep || null, players: tales } : null;
 
   // ---- Today so far, and the last 24 hours ----
-  const rc = state === 'live' ? fact('revenuecat.live') : null, ph = state === 'live' ? fact('posthog.live') : null;
+  const rc = state === 'live' ? currentFact('revenuecat.live') : null, ph = state === 'live' ? currentFact('posthog.live') : null;
   const rcNow = rc?.[platform]?.today?.date === to ? rc[platform] : null, phNow = ph?.[platform]?.today?.date === to && ph[platform].players > 0 ? ph[platform] : null;
   let today = null;
   if (rcNow || phNow) {
@@ -547,7 +556,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
     const builds = (rcNow?.versions || []).filter((v) => v.version && v.version !== '??');
     const counts = listing ? line('listing.rating_count') : null, before = counts ? counts.slice(0, -1).filter((v) => v != null).at(-1) : null;
     today = {
-      date: to, as_of: (lead === phNow ? ph : rc).as_of, day_started: (rc || ph).day_started,
+      date: to, as_of: (lead === phNow ? ph : rc).as_of, day_started: new Date(dayStart(to, zone)).toISOString(),
       now: now0, last24h: day24, source: [rcNow && 'RevenueCat', phNow && 'PostHog'].filter(Boolean).join(' + '),
       all_time: downloads ? { value: downloads.total, source: downloads.source } : null,
       countries: where.map((c) => ({ cc: c.cc, active: c.active, new: c.new || 0 })),
@@ -603,10 +612,10 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
       }
       // Rolling Play measures use exactly the same 28 dates, independent of
       // the selected period. Do not substitute devices for users.
-      const players = fact('posthog.players');
-      const sameDay = players?.today === to && rcLive?.today?.date === to && rcLive.complete;
+      const players = currentFact('posthog.players');
+      const sameDay = players?.today === to && rcCurrent?.complete;
       const M = sameDay ? players.ranges?.['28d']?.[platform] : null;
-      const B = sameDay ? rcLive.payers_by_range?.['28d'] : null;
+      const B = sameDay ? rcCurrent.payers_by_range?.['28d'] : null;
       const month = k => {
         const pts = (raw.life?.['revenuecat.' + k] || []).filter(([d]) => d >= addDays(to,-27) && d <= to);
         return pts.length === 28 && sameDay ? pts.reduce((x, [, v]) => x + v, 0) : null;
@@ -693,7 +702,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
       if (k) add('Playing', `d${N}`, b, { ...ios, value: k.rate, how: `${int(k.back)} of ${int(k.size)} new players played on exactly day ${N}${k.src === 'GameAnalytics' ? ` (${gaFact.versions || ''}, UTC days, read ${gaFact.read_at})` : ''} · ${k.src}`, note: [thin(k.size), gaNote].filter(Boolean).join(' ') || null });
       else add('Playing', `d${N}`, b, { ...ios, need: coh || syncBy.posthog?.state === 'ok' ? `No players ${N} ${N === 1 ? 'day' : 'days'} old yet` : 'Needs PostHog' });
     }
-    const S = manual?.session, ph = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
+    const S = manual?.session, ph = currentFact('posthog.sessions')?.ranges?.[range]?.[platform];
     if (playOnly) { /* Play's play time a day stands for it below. */ }
     else if (ph?.sessions > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: ph.avg_secs, how: `The average of ${int(ph.sessions)} sessions, ${span}; the median is ${(ph.median_secs / 60).toFixed(1)} min · PostHog`, note: ph.sessions < 100 ? 'Fewer than 100 sessions: read it loosely.' : null });
     else if (S?.secs > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: S.secs, how: `${int(S.sessions)} sessions · ${readOn}`, note: S.note || null });
@@ -730,7 +739,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
         : { need: rcLive || rcCohorts.size ? 'No players 7 days old in this range' : 'Needs RevenueCat' });
     // Proceeds per paying player: all the range's proceeds over everyone who bought in it, each counted once,
     // whenever they first played and however often they bought.
-    const proceeds = sums('revenuecat.proceeds'), payers = rcLive?.payers_by_range?.[range] ?? null;
+    const proceeds = sums('revenuecat.proceeds'), payers = rcCurrent?.payers_by_range?.[range] ?? null;
     if (peers?.proceeds_per_payer) add('Paying', 'proceeds_per_payer', bench.proceeds_per_payer, {
       format: 'usd', value: payers > 0 && proceeds != null ? proceeds / payers : null,
       how: `$${(proceeds || 0).toFixed(2)} ÷ ${int(payers || 0)} ${payers === 1 ? 'player' : 'different players'} who bought, ${span} · RevenueCat`,

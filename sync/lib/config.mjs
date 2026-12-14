@@ -8,14 +8,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const FILE = path.join(ROOT, 'config/games.json');
 export function loadConfig(file = FILE) {
   const j = JSON.parse(fs.readFileSync(file, 'utf8'));
-  return { timezone: j.timezone || 'UTC', games: j.games };
+  return { timezone: j.timezone || 'America/Chicago', games: j.games };
 }
 export const loadGames = (file = FILE) => loadConfig(file).games;
 /** The one time zone every live number's day is counted in. */
 export const loadZone = (file = FILE) => loadConfig(file).timezone;
 
 /** The rows the `games` table holds: public identifiers, each platform's status and launch day, and the reporting time zone. */
-export function gameRows(games, zone = 'UTC') {
+export function gameRows(games, zone = loadZone()) {
   return games.map((g) => ({
     slug: g.slug, display_name: g.display_name, status: g.status,
     ios_bundle_id: g.ios_bundle_id ?? null, android_package_id: g.android_package_id ?? null,

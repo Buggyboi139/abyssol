@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto';
 // sells subscriptions needs /subscriptions read too.
 import { Rows, getJson, ymd, addDays, dateRange, sleep, keyPart, DAY, RANGES } from '../lib/util.mjs';
 import { ownEnv } from '../lib/env.mjs';
-import { dayIn, dayStart } from '../../server/zone.js';
+import { dayIn, dayStart, REPORT_ZONE } from '../../server/zone.js';
 import { onSale, versionParts, versionNewer } from './listing.mjs';
 
 export const source = 'revenuecat';
@@ -37,7 +37,7 @@ const STORE_PLATFORM = { app_store: 'ios', mac_app_store: 'ios', play_store: 'an
 // days whatever the run's window; 14 also rides out a week of missed runs.
 const CONV_BACK = 14, MATURE = 7 * DAY;
 export async function run(ctx) {
-  const { game, env, fetchImpl, days, platforms, today, now, zone = 'UTC' } = ctx;
+  const { game, env, fetchImpl, days, platforms, today, now, zone = REPORT_ZONE } = ctx;
   const key = ownEnv(env, game, 'REVENUECAT_API_KEY');
   if (!key) return { status: 'skipped', message: `Not connected: set ${game.env_prefix}_REVENUECAT_API_KEY` };
   const headers = { authorization: `Bearer ${key}` };

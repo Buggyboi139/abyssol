@@ -1,3 +1,5 @@
+import { REPORT_ZONE } from '../server/zone.js';
+
 // How numbers, dates, and changes are written, in one place.
 
 const usd2 = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
@@ -10,9 +12,9 @@ const one = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const longDay = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-const exact = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
-const clock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
-const hourFmt = new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'numeric' });
+const exact = new Intl.DateTimeFormat('en-US', { timeZone: REPORT_ZONE, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
+const clock = new Intl.DateTimeFormat('en-US', { timeZone: REPORT_ZONE, hour: 'numeric', minute: '2-digit' });
+const hourFmt = new Intl.DateTimeFormat('en-US', { timeZone: REPORT_ZONE, weekday: 'short', hour: 'numeric' });
 
 export function fmt(v, format) {
   if (v == null || Number.isNaN(v)) return '—';
@@ -42,12 +44,12 @@ export const fullDay = (d) => longDay.format(new Date(`${d}T00:00:00Z`));
 export const moment = (iso) => exact.format(new Date(iso));
 export const time = (iso) => clock.format(new Date(iso));
 export const hour = (iso) => hourFmt.format(new Date(iso));
-/** A clock time in the reporting zone, with the zone's short name: "12:00 AM PST". */
-export function clockIn(iso, zone) {
+/** A clock time in the reporting zone, with the zone's short name: "12:00 AM CST". */
+export function clockIn(iso, zone = REPORT_ZONE) {
   try { return new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: zone, timeZoneName: 'short' }).format(new Date(iso)); }
   catch { return clock.format(new Date(iso)); }
 }
-const dateFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const dateFmt = new Intl.DateTimeFormat('en-US', { timeZone: REPORT_ZONE, month: 'short', day: 'numeric', year: 'numeric' });
 export const dateOf = (iso) => dateFmt.format(new Date(iso));
 
 export function ago(iso, now = Date.now()) {

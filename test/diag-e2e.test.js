@@ -20,7 +20,7 @@ import { digestMd, diagnosticsMd } from '../src/markdown.js';
 import { pages } from './pages.mjs';
 import { load, graphics, funnel, store, groups } from './diag-fixture.mjs';
 
-const DB = 'http://db.test', ZONE = 'America/Los_Angeles', H = 3600000, COPIES = 10, SLOW = 2;
+const DB = 'http://db.test', ZONE = 'America/Chicago', H = 3600000, COPIES = 10, SLOW = 2;
 const TODAY = dayIn(Date.now(), ZONE), BACK = addDays(TODAY, -14);
 const NOW = dayStart(TODAY, ZONE) + 12 * H, THEN = dayStart(BACK, ZONE) + 12 * H;
 let pg, call, cookie, env, games;

@@ -8,10 +8,10 @@ import { loadGames } from '../sync/lib/config.mjs';
 import { reportPart } from '../src/report.js';
 import { run } from '../sync/sources/posthog.mjs';
 
-const since = Date.parse('2026-12-08T08:00:00Z');
+const since = Date.parse('2026-12-08T06:00:00Z');
 const now = Date.parse('2026-12-14T17:00:00Z');
 const at = (offset, event, amount, sid = 'private-session') => ({ ts: since + offset * 1000, event, amount, sid });
-const period = { now, today: '2026-12-14', zone: 'America/Los_Angeles', platforms: ['ios', 'android'] };
+const period = { now, today: '2026-12-14', zone: 'America/Chicago', platforms: ['ios', 'android'] };
 
 test('old push links, checkout and the portfolio resolve to mobile pages', () => {
   const url = '#/game/chillwater-lake?platform=android&range=30d&focus=';
@@ -53,7 +53,7 @@ test('event counts alone imply no time or location, and gaps and changed session
   expect(summarizeEvents(rows, since).areas).toEqual([{ name:'Unassigned', secs:50, estimated_secs:50 }]);
 });
 
-test('active windows use inclusive Pacific days, count returning users with no start and de-duplicate stores', () => {
+test('active windows use inclusive Central days, count returning users with no start and de-duplicate stores', () => {
   const rows = [
     { reason:'player', started:true, last_android:since, last_ios:now },
     { reason:'player', started:false, last_android:since + 100 },
@@ -106,7 +106,7 @@ test('no day zero keeps a returning player in activity only, known testers stay 
 });
 
 test('each report export includes its snapshot dates and scope without unrelated player details', () => {
-  const view = { game:{ name:'Demo' }, platform:'ios', days:7, clock:{zone:'Pacific'}, extras:{
+  const view = { game:{ name:'Demo' }, platform:'ios', days:7, clock:{zone:'Central'}, extras:{
     analysis:{current:{},previous:{}}, diagnostics:{window_days:14, store:{sku:'coins'}, gfx:{flagship:true},
       load:{launches:5}, funnel:{stuck:3}}, stories:{players:[{tag:'private'}]},
   }};

@@ -14,7 +14,7 @@ import { verdict, classOf, deviceOf, quantile, screenOf, platformFrom, ms } from
 import { build, settings, doneStep, prepare, queries, pull } from '../sync/sources/posthog_diag.mjs';
 import { dayIn } from '../server/zone.js';
 
-const DB = 'http://db.test', ZONE = 'America/Los_Angeles', H = 3600000, DAYMS = 86400000;
+const DB = 'http://db.test', ZONE = 'America/Chicago', H = 3600000, DAYMS = 86400000;
 let pg;
 beforeAll(async () => {
   pg = await makeDb();

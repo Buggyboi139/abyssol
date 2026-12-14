@@ -1,6 +1,6 @@
 {
-  "_": "The games the dashboard shows, in tab order. Only public identifiers belong here: keys, tokens, and account numbers come from environment variables named <env_prefix>_* (see README.md). A platform's sync runs only while its status is live. timezone is the one clock every live number's day is counted on: the stores' own reporting day (Apple's sales reports and Google Play both use Pacific time). launched is the day a platform went on sale: a customer first seen before it is a tester.",
-  "timezone": "America/Los_Angeles",
+  "_": "The games the dashboard shows, in tab order. Only public identifiers belong here: keys, tokens, and account numbers come from environment variables named <env_prefix>_* (see README.md). A platform's sync runs only while its status is live. timezone sets the dashboard day for all timestamped activity. Daily store reports retain the dates their publishers provide. launched is the day a platform went on sale: a customer first seen before it is a tester.",
+  "timezone": "America/Chicago",
   "games": [
     {
       "slug": "pearl-tide",
@@ -20,7 +20,6 @@
         "platform_property": "platform", "error_event": "App:Error",
         "cohorts": {
           "_": "Exact-day retention and the diagnostics' players (sync/lib/players.mjs, verdict). on_sale: when each version went on sale, UTC; a player who started on a version before then is App Review, TestFlight or Google's pre-launch report and is left out. A version not listed and newer (or older) than every one listed is left out as unlisted, and the sync's message names it: add its time here. On iOS the listing's newest version fills in until it is. review_cities: a city whose players on that platform are App Review.",
-          "zone": "America/Chicago",
           "first_event": "FTUE:01_Loaded",
           "on_sale": {
             "ios": { "1.3.8": "2026-11-25T23:33:00Z", "1.3.9": "2026-11-27T03:30:00Z", "1.3.10": "2026-11-28T15:30:00Z", "1.3.11": "2026-11-30T23:45:00Z", "1.3.12": "2026-12-03T02:32:24Z", "1.3.13": "2026-12-05T15:05:04Z" },
@@ -40,7 +39,7 @@
         "label": "Reef Runway",
         "queries": {
           "community_players_total": "select count(*) from runway.players where not house",
-          "community_active_players_7d": "select count(distinct p.id) from runway.players p where not p.house and (exists (select 1 from runway.ratings r where r.voter = p.id and r.at > now() - interval '7 days') or exists (select 1 from runway.entries e where e.player = p.id and e.updated_at > now() - interval '7 days'))",
+          "community_active_players_7d": "select count(distinct p.id) from runway.players p where not p.house and (exists (select 1 from runway.ratings r where r.voter = p.id and r.at >= $1::timestamptz) or exists (select 1 from runway.entries e where e.player = p.id and e.updated_at >= $1::timestamptz))",
           "community_weekly_entries": "select count(*) from runway.entries e join runway.weeks w on w.id = e.week join runway.players p on p.id = e.player where w.state = 'live' and not p.house"
         }
       }
@@ -63,7 +62,6 @@
         "platform_property": "platform", "error_event": "App:Error",
         "cohorts": {
           "_": "As Pearl Tide's. Fill on_sale with each store's on-sale time on launch day, before the statuses go live: with nothing listed every device counts, App Review's and TestFlight's included (iOS's listing time fills in once the listing is live).",
-          "zone": "America/Chicago",
           "first_event": "FTUE:01_Loaded",
           "on_sale": { "ios": { "1.0.1": "2026-12-11T19:22:16Z" }, "android": { "1.0.1": "2026-12-13T17:00:00Z" } },
           "review_cities": { "ios": ["Cupertino"] }
@@ -74,7 +72,7 @@
         "label": "Leaderboards",
         "queries": {
           "community_players_total": "select count(*) from boards.players where not test",
-          "community_active_players_7d": "select count(distinct c.player) from boards.catches c join boards.players p on p.id = c.player where not p.test and c.at > now() - interval '7 days'",
+          "community_active_players_7d": "select count(distinct c.player) from boards.catches c join boards.players p on p.id = c.player where not p.test and c.at >= $1::timestamptz",
           "community_weekly_entries": "select count(*) from boards.entries e join boards.weeks w on w.id = e.week join boards.players p on p.id = e.player where w.state = 'open' and not p.test"
         }
       }

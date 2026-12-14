@@ -1,4 +1,6 @@
 import './mobile.css';
+import { watchCalendar } from './calendar.js';
+import { dayStart } from '../server/zone.js';
 import shell from './mobile.html?raw';
 import { slugs, reportPages } from './routes.js';
 import { mobileReports } from './mobile-reports.js';
@@ -467,7 +469,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
       day: 'numeric',
       hour: 'numeric',
       minute: '2-digit',
-      timeZone: 'America/Chicago',
+      timeZone: data.clock.zone,
     });
   const counted = (v, name, plural = name + 's') => v + ' ' + (v === 1 ? name : plural);
   const flags = (p) => [
@@ -701,7 +703,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
   const clock = (t) =>
     t
       ? new Date(t).toLocaleString('en-US', {
-          timeZone: 'America/Chicago',
+          timeZone: data.clock.zone,
           month: 'short',
           day: 'numeric',
           hour: 'numeric',
@@ -730,7 +732,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
     pct, num, fmt, time, clock, date, span, counted, stores: STORES,
   });
   const health = () => data.kpis.find((x) => x.id === 'stability');
-  const liveRange = () => span(data.from, data.to) + ' · incl. today';
+  const liveRange = () => span(data.from, data.to) + ' CT · incl. today';
   function current(day) {
     const k = R.points[day - 1];
     return {
@@ -773,7 +775,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
         row('Play per active day', 'playtime', time) +
         row('New players', 'fresh', num) +
         row('Sessions', 'sessions', num) +
-        foot('Active · ' + (C.sources.join(' / ') || 'Pending'), C.range + ' PT'),
+        foot('Active · ' + (C.sources.join(' / ') || 'Pending'), C.range + ' CT'),
       'compact',
     );
   }
@@ -814,7 +816,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
           (R.through ? info('Returns through ' + date(R.through) + ' CT' + (R.partial ? ' · Check sources' : '')) : ''),
       ) +
       surface(
-        barhead('Today so far', clock(t?.as_of), 'today') +
+        barhead('Today so far', t ? clock(t.as_of) : date(data.to) + ' CT · Awaiting sync', 'today') +
           figs([
             ['Active', num(t?.now.active)],
             ['New', num(t?.now.new)],
@@ -988,7 +990,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
     return (c.verified === false ? info(badge('Check counts') + ' PostHog totals disagree. Refresh after the next sync.') : '') +
       (c.pending ? info(badge('Partial') + ' ' + counted(c.pending, 'player') +
         ' excluded pending release dates · ' + c.versions.join(', ')) : '') +
-      detail('Who counts', 'One PostHog ID per player · Pacific time, including today. Across both stores a player counts once.' +
+      detail('Who counts', 'One PostHog ID per player · Central time, including today. Across both stores a player counts once.' +
         mini('Seen', num(c.observed)) + mini('Excluded', num(c.excluded), c.reasons ? [
           ['review', 'Review or pre-release'], ['listed', 'Excluded devices'], ['emulator', 'Emulators'],
           ['inactive', 'Inactive platform'], ['unlisted', 'Unverified builds'],
@@ -1226,7 +1228,7 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
         k.value,
         k.comparable ? old.value : null,
         f,
-        C.range + ' PT · ' + proof(k) + '<br>' + P.range + ' PT · ' + proof(old),
+        C.range + ' CT · ' + proof(k) + '<br>' + P.range + ' CT · ' + proof(old),
         'Prior',
         k.comparable ? '' : 'Coverage differs',
       );
@@ -1429,7 +1431,13 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
       icons();
     }
   }
+  let retryTimer;
+  const stopCalendar = watchCalendar(() => {
+    // Supersede any pre-midnight request, keeping filters and scroll position.
+    refresh(false, !!data);
+  });
   async function refresh(stay = false, quiet = false) {
+    clearTimeout(retryTimer);
     const request = ++seqNo;
     const old = place();
     const query = [slugs[S.g], S.n + 'd', S.p, S.v === 'all' ? '' : S.v];
@@ -1464,6 +1472,12 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
       render();
       save();
       button.disabled = false;
+      // Give the midnight pull time to finish. Don't count a missing reading as zero.
+      if (data.state === 'live' && !data.today && Date.parse(data.generated_at) - dayStart(data.to) < 10 * 60000) {
+        retryTimer = setTimeout(() => {
+          if (!document.hidden && app.isConnected && request === seqNo) refresh(false, true);
+        }, 60000);
+      }
       if (stay) jumpFeed();
       else goTo(quiet ? old : null);
     } catch (e) {
@@ -1986,6 +2000,8 @@ export function mobile(root, { slug, platform, days, page = 'home', notify, sign
     },
     close: () => {
       seqNo++;
+      stopCalendar();
+      clearTimeout(retryTimer);
       closeExport();
       observer.disconnect();
       document.documentElement.classList.remove('portable');

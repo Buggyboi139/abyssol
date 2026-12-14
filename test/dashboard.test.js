@@ -128,7 +128,7 @@ test('a sync fills the live platforms only, and records why the rest were skippe
 });
 
 test('an App Store analytics day is read once from its newest file, and the processing day is not filled with zeros', async () => {
-  const today = dayIn(Date.now(), 'America/Los_Angeles');
+  const today = dayIn(Date.now(), 'America/Chicago');
   const got = await pg.query(`select date::text as date, metric_key, metric_value::float8 as v from metrics_daily where game_slug = 'pearl-tide' and source = 'apple' and platform = 'ios' and metric_key in ('an_downloads', 'an_downloads_direct', 'impressions', 'page_views', 'downloads') order by date`);
   const at = (k, d) => got.rows.find((r) => r.metric_key === k && r.date === d)?.v ?? null;
   // Every file restates two days, so each day arrives in two files: it is one day's count, not their sum.
@@ -199,10 +199,10 @@ test('the live game has every chart; games in review and before launch have clea
 });
 
 test('today, the listing, ranks, downloads, stories and benchmarks come on one clock with testers left out', async () => {
-  const zone = 'America/Los_Angeles', { from, to } = rangeDates('30d');
+  const zone = 'America/Chicago', { from, to } = rangeDates('30d');
   expect(to).toBe(dayIn(Date.now(), zone));
   const pt = await (await call('/api/game/pearl-tide?range=30d', { headers: { cookie } })).json();
-  expect(pt.clock).toEqual({ zone, name: 'Pacific time' });
+  expect(pt.clock).toEqual({ zone, name: 'Central time' });
   expect(pt.from).toBe(from);
 
   // Today so far: the day is the reporting zone's, in numbers and short labels, with no sentences to read.
@@ -296,18 +296,18 @@ test('today, the listing, ranks, downloads, stories and benchmarks come on one c
 });
 
 test('a reporting day starts at the zone\'s midnight, on either side of a clock change', () => {
-  const zone = 'America/Los_Angeles';
-  expect(dayIn(Date.parse('2026-11-25T07:59:59Z'), zone)).toBe('2026-11-24');
-  expect(dayIn(Date.parse('2026-11-25T08:00:00Z'), zone)).toBe('2026-11-25');
-  expect(dayStart('2026-11-25', zone)).toBe(Date.parse('2026-11-25T08:00:00Z'));
-  expect(dayStart('2026-07-01', zone)).toBe(Date.parse('2026-07-01T07:00:00Z'));
-  expect(dayStart('2026-11-01', zone)).toBe(Date.parse('2026-11-01T07:00:00Z')); // the day the clocks go back
-  expect(dayStart('2026-11-02', zone)).toBe(Date.parse('2026-11-02T08:00:00Z'));
-  expect(dayStart('2026-11-25')).toBe(Date.parse('2026-11-25T00:00:00Z'));
+  const zone = 'America/Chicago';
+  expect(dayIn(Date.parse('2026-11-25T05:59:59Z'), zone)).toBe('2026-11-24');
+  expect(dayIn(Date.parse('2026-11-25T06:00:00Z'), zone)).toBe('2026-11-25');
+  expect(dayStart('2026-11-25', zone)).toBe(Date.parse('2026-11-25T06:00:00Z'));
+  expect(dayStart('2026-07-01', zone)).toBe(Date.parse('2026-07-01T05:00:00Z'));
+  expect(dayStart('2026-11-01', zone)).toBe(Date.parse('2026-11-01T05:00:00Z')); // the day the clocks go back
+  expect(dayStart('2026-11-02', zone)).toBe(Date.parse('2026-11-02T06:00:00Z'));
+  expect(dayStart('2026-11-25', 'UTC')).toBe(Date.parse('2026-11-25T00:00:00Z'));
 });
 
 test('a player\'s events read as a short story, under a tag that is not their id', () => {
-  const since = Date.parse('2026-11-25T08:00:00Z'), id = '$RCAnonymousID:0123456789abcdef';
+  const since = Date.parse('2026-11-25T06:00:00Z'), id = '$RCAnonymousID:0123456789abcdef';
   const e = (event, n = 1, sum = 0) => ({ event, n, sum, max: sum });
   const p = tell({ id, platform: 'ios', version: '1.3.8', country: 'US', first: since + 60000, last: since + 30 * 60000, events: [
     e('Session:Open:1'), e('Device:Screen:390x844_3'), e('Load:Ready', 1, 21), e('Load:ContextLost', 2), e('FTUE:03_Swam'), e('FTUE:07_Out'),
@@ -658,7 +658,7 @@ test('a change is a percentage for counts and points for rates, and says which w
 });
 
 test('a buyer on day 5 is credited on a 3-day run, players not yet 7 days old are left out, and a repeat buyer is one paying player', async () => {
-  const DAY = 86400000, now = Date.parse('2026-11-25T12:00:00Z'), today = '2026-11-25', day = (t) => new Date(t).toISOString().slice(0, 10);
+  const DAY = 86400000, now = Date.parse('2026-11-25T18:00:00Z'), today = '2026-11-25', day = (t) => new Date(t).toISOString().slice(0, 10);
   const who = [
     { id: 'a', first: now - 8.25 * DAY, last: now - 3 * DAY, buys: [now - 3.25 * DAY, now - 3.2 * DAY] }, // bought twice, on their day 5
     { id: 'b', first: now - 8.3 * DAY, last: now - 8 * DAY, buys: [] },
@@ -682,7 +682,7 @@ test('a buyer on day 5 is credited on a 3-day run, players not yet 7 days old ar
   };
   const game = { slug: 'g', env_prefix: 'G', platforms: { ios: { status: 'live', launched: '2026-08-01' } } };
   // The hourly run: 3 days.
-  const res = await revenuecatRun({ game, env: { G_REVENUECAT_API_KEY: 'k' }, fetchImpl: fake, days: 3, platforms: ['ios'], today, now, zone: 'UTC', cache: new Map(), pause: 0 });
+  const res = await revenuecatRun({ game, env: { G_REVENUECAT_API_KEY: 'k' }, fetchImpl: fake, days: 3, platforms: ['ios'], today, now, zone: 'America/Chicago', cache: new Map(), pause: 0 });
   expect(res.status).toBe('ok');
   const at = (d, k, p = 'all') => res.daily.find((r) => r.platform === p && r.date === d && r.metric_key === k)?.metric_value;
   // a and b installed 8 days ago, outside the run's 3 days: their install day is still rewritten, with a's day-5 purchase on it.
@@ -704,7 +704,7 @@ test('a buyer on day 5 is credited on a 3-day run, players not yet 7 days old ar
   for (const r of res.daily) if (r.platform === 'all' && /^(conv_cohort_size|new_paying_customers)$/.test(r.metric_key)) cohorts.set(r.date, { ...cohorts.get(r.date), [r.metric_key]: r.metric_value });
   const proceeds = res.daily.filter((r) => r.platform === 'all' && r.metric_key === 'proceeds' && r.date >= from).reduce((a, r) => a + r.metric_value, 0);
   const view = (more = {}) => buildGame({
-    game: { slug: 'g', display_name: 'G', status: 'live', config: { timezone: 'UTC', platforms: { ios: { status: 'live' } } } }, platform: 'all', from, to: today, prev: {}, series: {}, hourly: {}, cohorts: [], sync: [],
+    game: { slug: 'g', display_name: 'G', status: 'live', config: { timezone: 'America/Chicago', platforms: { ios: { status: 'live' } } } }, platform: 'all', from, to: today, prev: {}, series: {}, hourly: {}, cohorts: [], sync: [],
     // The old count of new players who paid is on record too, and is not what proceeds are divided by.
     totals: { 'revenuecat.proceeds': { sum: proceeds, avg: proceeds / 7, last: 0, n: 7 }, 'revenuecat.new_paying_customers': { sum: 1, avg: 1, last: 0, n: 7 } },
     cohorts_rc: [...cohorts].sort(), facts: { 'revenuecat.live': { value: live, at: now }, 'manual.apple_peers': { value: { proceeds_per_payer: { p25: 1, p50: 2, p75: 4 } }, at: now } }, ...more,

@@ -1,7 +1,21 @@
 # Abyssol dashboard
 
-A private dashboard behind a username and password for the four Abyssol games: revenue,
-installs, players, retention, stability, and conversion, a tab a game.
+The signed-in dashboard opens on Pearl Tide. Switch games or platforms in the
+header. Home, Players, Retention, Revenue and Compare each scroll independently.
+The bell opens source status, notification settings, diagnostics and sign-out.
+
+**Copy** prepares Markdown locally for a page, one game or both games. The full
+report includes pooled and platform-specific results. The ranges and platforms
+overlap. Use the player switch to omit individual records before sharing.
+Player tags are pseudonyms. PostHog event names and counts describe activity
+and possible alert triggers. Delivery is tracked by notification, never per player.
+
+Home and Compare use complete Pacific dates. The Today card stays live.
+Store, product and session snapshots that include today show their own dates.
+The retention clock is Central. Each milestone pools the counts from all selected
+starting versions over 7, 30 or 90 completed return dates through the latest
+cohort snapshot. Start dates shift by the selected day. First week counts any
+return on days 1–7 after day 7 closes. GameAnalytics remains an iOS UTC archive.
 
 - **Page:** a Vite and Chart.js single-page app, served by Cloudflare Pages.
 - **API and sign-in:** Cloudflare Pages Functions in `functions/api/`. The
@@ -250,9 +264,16 @@ pull. In RevenueCat (Project settings, Integrations, Webhooks), set:
 - **URL:** `https://<your-domain>/api/webhooks/revenuecat?game=pearl-tide`
 - **Authorization header:** the same text as `REVENUECAT_WEBHOOK_AUTH`
 
-Only production purchases count. The hourly pull stays the record: it
-overwrites each day with RevenueCat's own totals, so today's figure can read a
-little high between a webhook sale and the next pull.
+Production webhook receipts have separate counters and trigger an immediate
+notification. Only a reconciled RevenueCat pull writes confirmed revenue and
+products. The webhook and pull share a hashed store transaction key where
+available. Without that key, the event ID still deduplicates webhook retries.
+
+The sync uses a private `revenuecat.purchase_history` fact with hashed customer
+keys. It refreshes changed histories first, then revisits prior purchases for
+refunds. A large initial import can take several runs. Until it catches up,
+the source reports incomplete coverage and leaves confirmed totals untouched.
+The browser never receives the checkpoint.
 
 ### Notifications
 
@@ -263,7 +284,7 @@ RevenueCat webhook, else within the hour), new App Store ratings and written
 reviews, and a source that stops syncing or starts again. Each device picks
 which of these it gets.
 
-How it works: after each sync, and after each sale the webhook counts,
+After each sync,
 `dashboard_push_changes()` compares the watched numbers with what it last
 told (`push_state`) and returns each rise once. A fall (a store correcting
 itself, a refund) is noted without a word, and so is a source the first time
@@ -503,29 +524,20 @@ Compare to peers, and its key:
 | Monetization | Monthly average revenue per purchase | `purchase_value` | USD |
 
 Audience growth rate, User loss change, DAU growth rate and MAU growth rate
-showed no peer figures on 2026-11-29 and have no row. The Android view shows
-these rows alone, with the game's own downloads and first-month revenue: day-N
-retention, session length and paying players have no Play peer figure, so they
-stay on the iOS and all-platforms views.
-
-Play Console's own figure for the game (`ours`) takes in the closed test before
-launch, so the Android view works out its own from what it syncs, counted from
-the launch day in `config/games.json`, and says how in each row. Play's figure is
-shown only where there is no other (`page_to_download_new`, `install_ctr`).
-Monthly rows (`dau_mau`, `monthly_returning`, `buyer_ratio`, `arpmau`,
-`purchases_per_mau`, `purchases_per_monthly_buyer`) wait for 28 days since
-launch.
+showed no peer figures on 2026-11-29 and have no row. Android also shows exact-day PostHog retention
+against the published mobile reference. The industry panel names the source for
+each row. Rolling Android monthly measures require 28 dates since launch and
+matching player and purchase snapshots. A rate uses only dates with both inputs.
 
 | Key | Worked out as |
 |---|---|
-| `playtime`, `playtime_per_device` | PostHog's play time (`play_secs`: each session from its first event to its last, on the day it began) ÷ player-days. A PostHog player is one install, so the two are the same |
-| `returning_dau` | Player-days of players who had played on an earlier day (dau less new users) ÷ player-days |
-| `user_loss` | Google's uninstalls ÷ its active devices, summed over the days since launch |
+| `playtime` | PostHog session seconds ÷ active player-days. The detail also shows the mean of daily means. |
+| `playtime_per_device`, `returning_dau`, `user_loss` | Play Console's own figures when available. Device counts cannot establish a rate of user loss. |
 | `arpdau`, `purchases_per_dau`, `daily_buyer_ratio` | RevenueCat's revenue, purchases or buyer-days ÷ PostHog's player-days |
 | `purchases_per_daily_buyer`, `purchase_value_daily` | RevenueCat's purchases ÷ buyer-days, or revenue ÷ purchases |
-| `purchase_value` | RevenueCat's revenue ÷ purchases since launch |
-| `arpmau`, `purchases_per_mau`, `buyer_ratio` | RevenueCat's revenue, purchases or different buyers in the last 30 days ÷ PostHog's different players in them (`posthog.players`) |
-| `purchases_per_monthly_buyer` | Purchases in the last 30 days ÷ different buyers in them |
+| `purchase_value` | RevenueCat's revenue ÷ purchases over 28 days |
+| `arpmau`, `purchases_per_mau`, `buyer_ratio` | RevenueCat's revenue, purchases or different buyers in the last 28 days ÷ PostHog's different players in them (`posthog.players`) |
+| `purchases_per_monthly_buyer` | Purchases in the last 28 days ÷ different buyers in them |
 
 The daily rows are over the days PostHog counted players. Buyer-days are
 RevenueCat's daily `buyers` rows.
@@ -534,7 +546,7 @@ RevenueCat's daily `buyers` rows.
 |---|---|
 | Revenue | The sum of RevenueCat's revenue. Proceeds and transactions sit under it. |
 | Installs | App Store first-time downloads plus Google Play installs. Before those arrive: RevenueCat new customers (every install makes one), then PostHog new users. The card names its source. |
-| DAU | The average over whole days of each day's active players: the larger of PostHog's count and RevenueCat's customers last seen that day. The change is against the same tester-free counts for the period before, or is left blank. |
+| DAU | Mean of observed closed days. Prefer filtered PostHog. RevenueCat last-seen counts are a lower bound. Suppress changes across partial or mixed-source windows. Portfolio activity sums by date before averaging. |
 | D1 / D7 retention | Of the players who first played N days before each day in the range, the share who played again on day N. |
 | Unclean exit / crash rate | Unclean exits over sessions (PostHog). Crash rate: App Store crashes over sessions, or Google Play's user-perceived crash rate. |
 | Conversion rate | Everyone who has bought over everyone who has played, all time, from RevenueCat's live count: a purchase counts the moment it is made, however new the player. Without that count, the players whose seventh day fell in the range and the share of them who bought within their first 7 days. |

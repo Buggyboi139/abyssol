@@ -32,7 +32,7 @@ const STORY_PLAYERS = 40, HOUR = 3600000;
 // One name a step across the games: Chillwater Lake says Store:Open, Store:Buy and Store:Fail where Pearl Tide says
 // Shop:Open, Store:Tap and Store:Error.
 const STORE_STEP = { Buy: 'Tap', Fail: 'Error' };
-const COHORT_DAYS = 30, ROW_CAP = 50000;
+const COHORT_DAYS = 30, ROW_CAP = 5000;
 
 export async function run(ctx) {
   const { game, env, fetchImpl, days, platforms, today, now, zone = 'UTC' } = ctx;
@@ -83,12 +83,59 @@ export async function run(ctx) {
   const SKIP = Symbol('skip');
   const step = async (name, fn) => { try { if ((await fn()) === SKIP) skipped.push(name); else okCount++; } catch (e) { failed.push(`${name}: ${e.message}`); } };
 
+  // Exact-day cohorts (fact posthog.cohorts): every player who sent the first-launch event, by the day of it (day 0)
+  // in the cohort zone, the version and platform they started on, and the later days (1 to 30) they were seen on that
+  // exact calendar day. Nothing between is filled in: seen on day 0 and day 7 is day 7 alone. The server counts day N
+  // only for players whose day N had ended by `today`. A row is [platform, day 0, version, [days seen]]: no ids.
+  // Left out: App Review, TestFlight and pre-launch-report installs (a start before the version went on sale, or a city
+  // that is the reviewers'), a version with no on-sale time that is newer or older than every one listed (unlisted:
+  // the run's message names it), emulators, and the devices <PREFIX>_POSTHOG_EXCLUDE lists (the owner's and
+  // household's analytics ids, comma-separated). Players seen with no first-launch event started before PostHog:
+  // counted, not kept.
+  // A stable keyset avoids the API's OFFSET restriction. Never commit a partial
+  // page set. Exclusions also constrain daily, session, funnel and story queries.
+  const quote = x => "'" + String(x).replaceAll('\\', '\\\\').replaceAll("'", "\\'") + "'";
+  const rejected = [];
+  let eligible;
+  await step('cohorts', async () => {
+    const cz = C.zone || 'America/Chicago', first = C.first_event || 'FTUE:01_Loaded';
+    if (!/^[A-Za-z0-9_+\-/]+$/.test(cz) || /['\\]/.test(first)) throw new Error('config/games.json: posthog.cohorts has characters a query cannot hold');
+    const F = `event = '${first}'`, CD = `toDate(toTimeZone(timestamp, '${cz}'))`;
+    const r = [];
+    let cursor = null;
+    for (;;) {
+      const page = await hogql(`select distinct_id as id, countIf(${F}) as f, minIf(timestamp, ${F}) as t0, toString(toDate(toTimeZone(minIf(timestamp, ${F}), '${cz}'))) as d0, argMinIf(toString(properties.app_version), timestamp, ${F}) as v, argMinIf(${P}, timestamp, ${F}) as plat, argMinIf(toString(properties.$os), timestamp, ${F}) as os, argMinIf(toString(properties.$raw_user_agent), timestamp, ${F}) as ua, argMinIf(toString(properties.$geoip_city_name), timestamp, ${F}) as city, arrayMap(x -> toString(x), groupUniqArray(${CD})) as days from events ${cursor == null ? '' : 'where distinct_id > ' + quote(cursor)} group by distinct_id order by distinct_id limit ${ROW_CAP}`);
+      r.push(...page);
+      if (page.length < ROW_CAP) break;
+      const next = page.at(-1).id;
+      if (!next || next === cursor) throw new Error('Cohort cursor failed to advance');
+      cursor = next;
+    }
+    const excluded = { review: 0, unlisted: 0, emulator: 0, listed: 0, no_day0: 0 }, players = [];
+    const span = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / DAY);
+    for (const x of r) {
+      if (!(+x.f > 0)) { excluded.no_day0++; rejected.push(x.id); continue; }
+      const p = platformFrom(x.plat, x.os);
+      if (!live.has(p)) { rejected.push(x.id); continue; }
+      const v = x.v && x.v !== 'null' ? String(x.v) : '', t0 = ms(x.t0);
+      const why = verdict({ id: x.id, platform: p, version: v, t0, ua: x.ua, city: x.city }, rules);
+      if (why !== 'player') { rejected.push(x.id); excluded[why]++; if (why === 'unlisted') unlisted.add(`${p === 'ios' ? 'iOS' : 'Android'} ${v}`); continue; }
+      const d0 = day(x.d0), seen = [...new Set((x.days || []).map((d) => span(d0, day(d))).filter((n) => n > 0 && n <= COHORT_DAYS))].sort((a, b) => a - b);
+      players.push([p, d0, v, seen]);
+    }
+    eligible = rejected.length ? `distinct_id not in (${rejected.map(quote).join(", ")})` : "1 = 1";
+    players.sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : vcmp(a[2], b[2])));
+    facts.push({ key: 'posthog.cohorts', value: { as_of: new Date(now).toISOString(), zone: cz, today: dayIn(now, cz), first_event: first, excluded, on_sale: onSale, truncated: false, players } });
+  });
+
+  if (!eligible) return { status: 'error', message: failed.join('; ') };
+
   // Daily active users and sessions. A session is PostHog's $session_id, or,
   // where the SDK sends none, a launch (Load:Ready, which both games send once
   // a launch; else Session:Open:* or FTUE:01_Loaded). With them: how long the
   // launches took, and how many lost the graphics context or fell back to lite graphics.
   await step('actives', async () => {
-    const r = await hogql(`select ${D} as day, ${P} as platform, uniq(distinct_id) as users, uniq(properties.$session_id) as sessions, countIf(event = 'Load:Ready') as loads, countIf(event like 'Session:Open:%' or event = 'FTUE:01_Loaded') as opens, sumIf(toFloat(properties.value), event = 'Load:Ready') as load_secs, countIf(event like 'Load:ContextLost%') as lost, uniqIf(distinct_id, event like 'Gfx:Lite:%') as lite from events where ${span(from, end)} group by day, platform order by day limit 50000`);
+    const r = await hogql(`select ${D} as day, ${P} as platform, uniq(distinct_id) as users, uniq(properties.$session_id) as sessions, countIf(event = 'Load:Ready') as loads, countIf(event like 'Session:Open:%' or event = 'FTUE:01_Loaded') as opens, sumIf(toFloat(properties.value), event = 'Load:Ready') as load_secs, countIf(event like 'Load:ContextLost%') as lost, uniqIf(distinct_id, event like 'Gfx:Lite:%') as lite from events where ${eligible} and ${span(from, end)} group by day, platform order by day limit 50000`);
     zero(['dau', 'sessions', 'loads', 'load_secs', 'context_lost', 'gfx_lite']);
     for (const x of r) {
       const d = day(x.day);
@@ -101,14 +148,14 @@ export async function run(ctx) {
   // (play_secs). Over the day's dau it is Google Play's average app usage time per daily active user.
   await step('play_time', async () => {
     // A day before the window, so a session that began just before it is whole and left out, not cut short.
-    const r = await hogql(`select toDate(toTimeZone(start, '${zone}')) as day, platform, sum(secs) as secs from (select toString(properties.$session_id) as sid, any(${PF}) as platform, dateDiff('second', min(timestamp), max(timestamp)) as secs, min(timestamp) as start from events where ${span(addDays(from, -1), end)} and toString(properties.$session_id) != '' group by sid having start >= ${at(dayStart(from, zone))}) group by day, platform limit 50000`);
+    const r = await hogql(`select toDate(toTimeZone(start, '${zone}')) as day, platform, sum(secs) as secs from (select toString(properties.$session_id) as sid, any(${PF}) as platform, dateDiff('second', min(timestamp), max(timestamp)) as secs, min(timestamp) as start from events where ${eligible} and ${span(addDays(from, -1), end)} and toString(properties.$session_id) != '' group by sid having start >= ${at(dayStart(from, zone))}) group by day, platform limit 50000`);
     zero(['play_secs']);
     for (const x of r) put(x.platform, day(x.day), 'play_secs', x.secs);
   });
 
   // Weekly active users: everyone seen in the seven days ending on each day.
   await step('wau', async () => {
-    const r = await hogql(`select addDays(day, arrayJoin(range(7))) as wday, platform, uniq(distinct_id) as users from (select ${D} as day, distinct_id, ${P} as platform from events where ${span(addDays(from, -6), end)} group by day, distinct_id, platform) group by wday, platform having wday >= toDate('${from}') and wday <= toDate('${today}') limit 50000`);
+    const r = await hogql(`select addDays(day, arrayJoin(range(7))) as wday, platform, uniq(distinct_id) as users from (select ${D} as day, distinct_id, ${P} as platform from events where ${eligible} and ${span(addDays(from, -6), end)} group by day, distinct_id, platform) group by wday, platform having wday >= toDate('${from}') and wday <= toDate('${today}') limit 50000`);
     zero(['wau']);
     for (const x of r) put(x.platform, day(x.wday), 'wau', x.users);
   });
@@ -118,46 +165,16 @@ export async function run(ctx) {
   await step('retention', async () => {
     const cohortFrom = addDays(today, -Math.max(days, 31));
     const back = RETENTION_DAYS.map((n) => `countIf(has(days, addDays(first_day, ${n}))) as d${n}`).join(', ');
-    const r = await hogql(`select first_day, platform, count() as cohort, ${back} from (select distinct_id, min(${D}) as first_day, groupUniqArray(${D}) as days, any(${P}) as platform from events group by distinct_id) where first_day >= toDate('${cohortFrom}') and first_day <= toDate('${today}') group by first_day, platform limit 50000`);
+    const r = await hogql(`select first_day, platform, count() as cohort, ${back} from (select distinct_id, min(${D}) as first_day, groupUniqArray(${D}) as days, any(${P}) as platform from events where ${eligible} group by distinct_id) where first_day >= toDate('${cohortFrom}') and first_day <= toDate('${today}') group by first_day, platform limit 50000`);
     zero(['new_users', ...RETENTION_DAYS.map((n) => `retained_d${n}`)], dateRange(cohortFrom, today));
     for (const x of r) { put(x.platform, day(x.first_day), 'new_users', x.cohort); for (const n of RETENTION_DAYS) put(x.platform, day(x.first_day), `retained_d${n}`, x[`d${n}`]); }
-  });
-
-  // Exact-day cohorts (fact posthog.cohorts): every player who sent the first-launch event, by the day of it (day 0)
-  // in the cohort zone, the version and platform they started on, and the later days (1 to 30) they were seen on that
-  // exact calendar day. Nothing between is filled in: seen on day 0 and day 7 is day 7 alone. The server counts day N
-  // only for players whose day N had ended by `today`. A row is [platform, day 0, version, [days seen]]: no ids.
-  // Left out: App Review, TestFlight and pre-launch-report installs (a start before the version went on sale, or a city
-  // that is the reviewers'), a version with no on-sale time that is newer or older than every one listed (unlisted:
-  // the run's message names it), emulators, and the devices <PREFIX>_POSTHOG_EXCLUDE lists (the owner's and
-  // household's analytics ids, comma-separated). Players seen with no first-launch event started before PostHog:
-  // counted, not kept.
-  await step('cohorts', async () => {
-    const cz = C.zone || 'America/Chicago', first = C.first_event || 'FTUE:01_Loaded';
-    if (!/^[A-Za-z0-9_+\-/]+$/.test(cz) || /['\\]/.test(first)) throw new Error('config/games.json: posthog.cohorts has characters a query cannot hold');
-    const F = `event = '${first}'`, CD = `toDate(toTimeZone(timestamp, '${cz}'))`;
-    const r = await hogql(`select distinct_id as id, countIf(${F}) as f, minIf(timestamp, ${F}) as t0, toString(toDate(toTimeZone(minIf(timestamp, ${F}), '${cz}'))) as d0, argMinIf(toString(properties.app_version), timestamp, ${F}) as v, argMinIf(${P}, timestamp, ${F}) as plat, argMinIf(toString(properties.$os), timestamp, ${F}) as os, argMinIf(toString(properties.$raw_user_agent), timestamp, ${F}) as ua, argMinIf(toString(properties.$geoip_city_name), timestamp, ${F}) as city, arrayMap(x -> toString(x), groupUniqArray(${CD})) as days from events group by distinct_id limit ${ROW_CAP}`);
-    const excluded = { review: 0, unlisted: 0, emulator: 0, listed: 0, no_day0: 0 }, players = [];
-    const span = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / DAY);
-    for (const x of r) {
-      if (!(+x.f > 0)) { excluded.no_day0++; continue; }
-      const p = platformFrom(x.plat, x.os);
-      if (!live.has(p)) continue;
-      const v = x.v && x.v !== 'null' ? String(x.v) : '', t0 = ms(x.t0);
-      const why = verdict({ id: x.id, platform: p, version: v, t0, ua: x.ua, city: x.city }, rules);
-      if (why !== 'player') { excluded[why]++; if (why === 'unlisted') unlisted.add(`${p === 'ios' ? 'iOS' : 'Android'} ${v}`); continue; }
-      const d0 = day(x.d0), seen = [...new Set((x.days || []).map((d) => span(d0, day(d))).filter((n) => n > 0 && n <= COHORT_DAYS))].sort((a, b) => a - b);
-      players.push([p, d0, v, seen]);
-    }
-    players.sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : vcmp(a[2], b[2])));
-    facts.push({ key: 'posthog.cohorts', value: { as_of: new Date(now).toISOString(), zone: cz, today: dayIn(now, cz), first_event: first, excluded, on_sale: onSale, truncated: r.length >= ROW_CAP, players } });
   });
 
   // The funnels and the trouble counters, from the game's own event ids. Beside them: store errors by product and
   // not-ready by why, launches stopped after three losses, players stuck, Lite launches by Lite level, and the shop
   // opened for something the player couldn't afford.
   await step('events', async () => {
-    const r = await hogql(`select ${D} as day, ${P} as platform, event, count() as n, uniq(distinct_id) as users from events where ${span(from, end)} and (event like 'FTUE:%' or event like 'Store:%' or event like 'Shop:Open%' or event like 'Session:UncleanExit%' or event = '${errorEvent}' or event like 'Gfx:Level:%' or event like 'Gfx:Lite:%' or event = 'Load:Stopped' or event like 'Help:Stuck:%'${shortageEvent ? ` or event = '${shortageEvent}'` : ''}) group by day, platform, event limit 50000`);
+    const r = await hogql(`select ${D} as day, ${P} as platform, event, count() as n, uniq(distinct_id) as users from events where ${eligible} and ${span(from, end)} and (event like 'FTUE:%' or event like 'Store:%' or event like 'Shop:Open%' or event like 'Session:UncleanExit%' or event = '${errorEvent}' or event like 'Gfx:Level:%' or event like 'Gfx:Lite:%' or event = 'Load:Stopped' or event like 'Help:Stuck:%'${shortageEvent ? ` or event = '${shortageEvent}'` : ''}) group by day, platform, event limit 50000`);
     zero(['unclean_exits', 'app_errors', 'load_stopped', 'help_stuck', ...(shortageEvent ? ['shortage'] : [])]);
     for (const x of r) {
       const d = day(x.day), parts = String(x.event).split(':');
@@ -185,7 +202,7 @@ export async function run(ctx) {
   await step('gfx', async () => {
     const ranges = {};
     for (const [k, n] of Object.entries(RANGES)) {
-      const r = await hogql(`select platform, gfx_level, count() as players from (select distinct_id, any(${P}) as platform, argMax(event, timestamp) as gfx_level from events where timestamp >= ${at(dayStart(addDays(today, -(n - 1)), zone))} and event like 'Gfx:Level:%' group by distinct_id) group by platform, gfx_level limit 1000`);
+      const r = await hogql(`select platform, gfx_level, count() as players from (select distinct_id, any(${P}) as platform, argMax(event, timestamp) as gfx_level from events where ${eligible} and timestamp >= ${at(dayStart(addDays(today, -(n - 1)), zone))} and event like 'Gfx:Level:%' group by distinct_id) group by platform, gfx_level limit 1000`);
       const out = { all: {}, ...Object.fromEntries(platforms.map((p) => [p, {}])) };
       for (const x of r) {
         const p = platformOf(x.platform), level = String(x.gfx_level).split(':')[2];
@@ -201,11 +218,11 @@ export async function run(ctx) {
   // count for the 30-day range; the daily dau rows would count a player once for every day they played).
   await step('players', async () => {
     const ranges = {};
-    for (const [k, n] of Object.entries(RANGES)) {
-      const r = await hogql(`select arrayJoin([platform, 'all']) as p, uniq(distinct_id) as players from (select distinct_id, ${PF} as platform from events where timestamp >= ${at(dayStart(addDays(today, -(n - 1)), zone))} and ${PF} in (${[...live].map((x) => `'${x}'`).join(', ') || "''"}) group by distinct_id, platform) group by p limit 100`);
+    for (const [k, n] of Object.entries({ ...RANGES, '28d': 28 })) {
+      const r = await hogql(`select arrayJoin([platform, 'all']) as p, uniq(distinct_id) as players from (select distinct_id, ${PF} as platform from events where ${eligible} and timestamp >= ${at(dayStart(addDays(today, -(n - 1)), zone))} and ${PF} in (${[...live].map((x) => `'${x}'`).join(', ') || "''"}) group by distinct_id, platform) group by p limit 100`);
       ranges[k] = Object.fromEntries(['all', ...platforms].map((p) => [p, +(r.find((x) => x.p === p)?.players) || 0]));
     }
-    facts.push({ key: 'posthog.players', value: { as_of: new Date(now).toISOString(), zone, ranges } });
+    facts.push({ key: 'posthog.players', value: { today, as_of: new Date(now).toISOString(), zone, ranges } });
   });
 
   // Session length: each PostHog session ($session_id) from its first event to its last, counted in the range its
@@ -216,7 +233,7 @@ export async function run(ctx) {
     const starts = Object.entries(RANGES).map(([k, n]) => [k, at(dayStart(addDays(today, -(n - 1)), zone))]), widest = Math.max(...Object.values(RANGES));
     const cols = starts.map(([k, a]) => `countIf(start >= ${a}) as n_${k}, avgIf(secs, start >= ${a}) as avg_${k}, quantileExact(0.5)(if(start >= ${a}, secs, null)) as med_${k}`).join(', ');
     // A day before the widest range, so a session that began just before it is whole and left out, not cut short.
-    const r = await hogql(`select arrayJoin([platform, 'all']) as p, ${cols} from (select toString(properties.$session_id) as sid, any(${PF}) as platform, dateDiff('second', min(timestamp), max(timestamp)) as secs, min(timestamp) as start from events where timestamp >= ${at(dayStart(addDays(today, -widest), zone))} and toString(properties.$session_id) != '' group by sid having start >= ${at(dayStart(addDays(today, -(widest - 1)), zone))} and platform in (${[...live].map((p) => `'${p}'`).join(', ') || "''"})) group by p limit 100`);
+    const r = await hogql(`select arrayJoin([platform, 'all']) as p, ${cols} from (select toString(properties.$session_id) as sid, any(${PF}) as platform, dateDiff('second', min(timestamp), max(timestamp)) as secs, min(timestamp) as start from events where ${eligible} and timestamp >= ${at(dayStart(addDays(today, -widest), zone))} and toString(properties.$session_id) != '' group by sid having start >= ${at(dayStart(addDays(today, -(widest - 1)), zone))} and platform in (${[...live].map((p) => `'${p}'`).join(', ') || "''"})) group by p limit 100`);
     const ranges = {};
     for (const [k] of starts) {
       ranges[k] = {};
@@ -232,13 +249,13 @@ export async function run(ctx) {
   const hourStart = Math.floor(now / HOUR) * HOUR - 47 * HOUR;
   const hourOf = (v) => new Date(ms(v)).toISOString();
   await step('hourly', async () => {
-    const r = await hogql(`select toStartOfHour(timestamp) as hour, ${P} as platform, uniq(distinct_id) as users, count() as n from events where timestamp >= ${at(hourStart)} group by hour, platform limit 50000`);
+    const r = await hogql(`select toStartOfHour(timestamp) as hour, ${P} as platform, uniq(distinct_id) as users, count() as n from events where ${eligible} and timestamp >= ${at(hourStart)} group by hour, platform limit 50000`);
     for (let t = hourStart; t <= now; t += HOUR) for (const p of [...platforms, 'all']) { const h = new Date(t).toISOString(); rows.addHour(p, h, 'active_users', 0); rows.addHour(p, h, 'new_users', 0); }
     for (const x of r) {
       const p = platformOf(x.platform); if (!live.has(p)) continue;
       for (const q of [p, 'all']) { rows.addHour(q, hourOf(x.hour), 'active_users', +x.users || 0); rows.addHour(q, hourOf(x.hour), 'events', +x.n || 0); }
     }
-    const f = await hogql(`select toStartOfHour(first) as hour, platform, count() as n from (select distinct_id, min(timestamp) as first, any(${P}) as platform from events group by distinct_id) where first >= ${at(hourStart)} group by hour, platform limit 50000`);
+    const f = await hogql(`select toStartOfHour(first) as hour, platform, count() as n from (select distinct_id, min(timestamp) as first, any(${P}) as platform from events where ${eligible} group by distinct_id) where first >= ${at(hourStart)} group by hour, platform limit 50000`);
     for (const x of f) { const p = platformOf(x.platform); if (live.has(p)) for (const q of [p, 'all']) rows.addHour(q, hourOf(x.hour), 'new_users', +x.n || 0); }
   });
 
@@ -246,7 +263,7 @@ export async function run(ctx) {
   const todayStart = dayStart(today, zone), dayAgo = now - DAY;
   await step('live', async () => {
     const A = at(dayAgo), T = at(todayStart);
-    const r = await hogql(`select platform, countIf(last >= ${A}) as active24, countIf(last >= ${A} and first >= ${A}) as new24, countIf(last >= ${A} and first < ${A}) as back24, sumIf(bought, last >= ${A}) as bought24, countIf(last >= ${T}) as active, countIf(first >= ${T}) as fresh, countIf(last >= ${T} and first < ${T}) as back, count() as everyone from (select distinct_id, min(timestamp) as first, max(timestamp) as last, any(${P}) as platform, countIf(event like 'Store:Bought%' and timestamp >= ${A}) as bought from events group by distinct_id) group by platform limit 100`);
+    const r = await hogql(`select platform, countIf(last >= ${A}) as active24, countIf(last >= ${A} and first >= ${A}) as new24, countIf(last >= ${A} and first < ${A}) as back24, sumIf(bought, last >= ${A}) as bought24, countIf(last >= ${T}) as active, countIf(first >= ${T}) as fresh, countIf(last >= ${T} and first < ${T}) as back, count() as everyone from (select distinct_id, min(timestamp) as first, max(timestamp) as last, any(${P}) as platform, countIf(event like 'Store:Bought%' and timestamp >= ${A}) as bought from events where ${eligible} group by distinct_id) group by platform limit 100`);
     const blank = () => ({ today: { date: today, new: 0, active: 0, returning: 0 }, last24h: { new: 0, active: 0, returning: 0, purchases: 0 }, players: 0 });
     const out = { all: blank(), ...Object.fromEntries(platforms.map((p) => [p, blank()])) };
     for (const x of r) {
@@ -262,9 +279,10 @@ export async function run(ctx) {
 
   // What the last day's players did, the most recent first.
   await step('stories', async () => {
-    const A = at(dayAgo), who = `select distinct_id from events where timestamp >= ${A} group by distinct_id order by max(timestamp) desc limit ${STORY_PLAYERS}`;
-    const seen = await hogql(`select distinct_id, min(timestamp) as first, max(timestamp) as last, any(${P}) as platform, argMax(toString(properties.app_version), timestamp) as version, argMax(toString(properties.$geoip_country_code), timestamp) as country from events where distinct_id in (${who}) group by distinct_id limit ${STORY_PLAYERS * 2}`);
-    const ev = seen.length ? await hogql(`select distinct_id, event, count() as n, sum(toFloat(properties.value)) as total, max(toFloat(properties.value)) as most, groupUniqArray(toString(properties.chapter)) as chapters from events where timestamp >= ${A} and distinct_id in (${who}) group by distinct_id, event limit 20000`) : [];
+    const A = at(dayAgo), who = `select distinct_id from events where ${eligible} and timestamp >= ${A} group by distinct_id order by max(timestamp) desc limit ${STORY_PLAYERS}`;
+    const seen = await hogql(`select distinct_id, min(timestamp) as first, max(timestamp) as last, any(${P}) as platform, argMax(toString(properties.app_version), timestamp) as version, argMax(toString(properties.$geoip_country_code), timestamp) as country from events where ${eligible} and distinct_id in (${who}) group by distinct_id limit ${STORY_PLAYERS * 2}`);
+    const ev = seen.length ? await hogql(`select distinct_id, event, count() as n, sum(toFloat(properties.value)) as total, max(toFloat(properties.value)) as most, groupUniqArray(toString(properties.chapter)) as chapters from events where ${eligible} and timestamp >= ${A} and distinct_id in (${who}) group by distinct_id, event limit 20000`) : [];
+    if (ev.length >= 20000) throw new Error('Too many player events for one page');
     const events = new Map();
     for (const e of ev) { if (!events.has(e.distinct_id)) events.set(e.distinct_id, []); events.get(e.distinct_id).push({ event: String(e.event), n: +e.n || 0, sum: +e.total || 0, max: +e.most || 0, chapters: (Array.isArray(e.chapters) ? e.chapters : []).map(String).filter((c) => c && c !== 'null') }); }
     const players = seen.map((s) => ({ id: s.distinct_id, platform: platformOf(s.platform), version: s.version && s.version !== 'null' ? s.version : '', country: s.country && s.country !== 'null' ? s.country : '', first: ms(s.first), last: ms(s.last), events: events.get(s.distinct_id) || [] }))
@@ -290,5 +308,6 @@ export async function run(ctx) {
   const dau = daily.filter((r) => r.platform === 'all' && r.metric_key === 'dau');
   const avg = dau.length ? dau.reduce((a, r) => a + r.metric_value, 0) / dau.length : 0;
   const lag = unlisted.size ? `. No on-sale time for ${[...unlisted].join(', ')}: its players are left out (config/games.json, posthog.cohorts.on_sale)` : '';
-  return { status: 'ok', daily, hourly, facts, diagnostics: diag, message: `${daily.length + hourly.length} rows, ${days} days: ${avg.toFixed(1)} average DAU${lag}${failed.length ? '. Failed: ' + failed.join('; ') : ''}` };
+  const incomplete = failed.some(x => /^(actives|play_time|session_length|players|retention|stories):/.test(x));
+  return { status: incomplete ? 'error' : 'ok', write: incomplete, daily, hourly, facts, diagnostics: diag, message: `${daily.length + hourly.length} rows, ${days} days: ${avg.toFixed(1)} average DAU${lag}${failed.length ? '. Failed: ' + failed.join('; ') : ''}` };
 }

@@ -5,7 +5,8 @@
 import config from '../config/games.json';
 import bench from '../config/benchmarks.json';
 import { dayIn, zoneName } from './zone.js';
-import { cohortChart, keptIn, keptAll } from './cohorts.js';
+import { installSeries, windows } from './windows.js';
+import { cohortChart, retentionWindow, keptAll } from './cohorts.js';
 import { change } from './change.js';
 import { buildDiagnostics, hasSection, hasPlatform } from './diagnostics.js';
 import { evaluate } from './alerts.js';
@@ -70,7 +71,7 @@ const PLATFORM_WORD = { ios: 'iOS', android: 'Android' };
 const STABILITY_RULE = 'Unclean exits over sessions, from PostHog. The crash rate is App Store crashes over sessions, or Google Play\'s user-perceived crash rate. Lower is better.';
 
 /** The view of one game on one platform over one range. */
-export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = null } = {}) {
+export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = null, version = "" } = {}) {
   const g = raw.game, platform = PLATFORMS.includes(raw.platform) ? raw.platform : 'all';
   const from = raw.from, to = raw.to, days = dates(from, to), n = days.length;
   const game = gameInfo(g), zone = g.config?.timezone || ZONE;
@@ -82,8 +83,11 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   // A change is only shown when the period before has at least half its days, and at least half of it
   // falls after launch: against a period before the game was out, every number is "up" by a meaningless amount.
   const liveSince = (platform === 'all' ? PLATFORMS.filter((p) => p !== 'all') : [platform]).map((p) => game.platforms[p]?.launched).filter(Boolean).sort()[0] || null;
-  const prevLive = !liveSince || dates(liveSince, from).length - 1 >= Math.ceil(n / 2);
-  const enough = (k) => prevLive && (P(k)?.n || 0) >= Math.ceil(n / 2);
+  const prevLive = !liveSince || liveSince <= addDays(from, -n);
+  const enough = k => prevLive && P(k)?.n === n && T(k)?.n === n;
+  const installs = installSeries(raw);
+  const analysis = windows(raw, n, liveSince, installs);
+  const nowStats = analysis.current.stats, oldStats = analysis.previous.stats;
   // Trim pre-launch days from charts and sparklines so a 90D view on a younger game fills the chart instead of
   // squeezing real days onto the far right behind months of pre-launch zeros.
   const trim = liveSince && liveSince > from && liveSince <= to ? days.indexOf(liveSince) : 0;
@@ -131,7 +135,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
     return null;
   })();
   const sumOf = (G, keys) => (keys.every((k) => G(k)) ? keys.reduce((a, k) => a + G(k).sum, 0) : null);
-  const instLine = inst ? sumLines(inst.keys.map(line)) : null;
+  let instLine = inst ? sumLines(inst.keys.map(line)) : null;
   let instTail = 0;
   if (storeKeys.length && instLine && rcNew) {
     let lastStore = -1;
@@ -142,7 +146,13 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
       }
     }
   }
-  const instTotal = inst ? sumOf(T, inst.keys) + instTail : null;
+  let instTotal = inst ? sumOf(T, inst.keys) + instTail : null;
+  if (installs) {
+    const rows = days.map(installs);
+    instLine = rows.map(x => x.total);
+    instTail = rows.reduce((a, x) => a + (x.estimate || 0), 0);
+    instTotal = instLine.some(v => v != null) ? instLine.reduce((a, v) => a + (v || 0), 0) : null;
+  }
   kpis.push({
     id: 'installs', label: 'Installs', format: 'int', value: instTotal, prev: inst ? sumOf(P, inst.keys) : null,
     delta: inst ? change(instTotal, sumOf(P, inst.keys), inst.keys.every(enough)) : null,
@@ -154,38 +164,33 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   });
 
   // ---- Who played each day. New: RevenueCat's customers (every install makes one), else PostHog's first sightings.
-  // Active: the larger of PostHog's players and RevenueCat's customers last seen that day; where RevenueCat's own
+  // Active: PostHog's players, falling back to RevenueCat and RevenueCat's customers last seen that day; where RevenueCat's own
   // count is all there is for a day (before this pull began), that, which is counted in UTC days.
-  const newLine = rcNew || phNew, newSource = rcNew ? 'RevenueCat' : phNew ? 'PostHog' : null;
+  const newLine = phNew || rcNew, newSource = !phNew && rcNew ? 'RevenueCat' : phNew ? 'PostHog' : null;
   const phDau = seen('posthog.dau') ? line('posthog.dau') : null;
   const rcSeen = line('revenuecat.active_customers'), rcChart = line('revenuecat.active_customers_chart'), rcBack = line('revenuecat.returning_customers');
   let utcUntil = null;
   const activeLine = phDau || rcSeen || rcChart ? days.map((d, i) => {
     const own = rcSeen?.[i] ?? null, chart = rcChart?.[i] ?? null, ph = phDau?.[i] ?? null;
     if (own == null && chart != null && !(ph > chart)) utcUntil = d;
-    const vs = [own ?? chart, ph].filter((v) => v != null);
-    return vs.length ? Math.max(...vs) : null;
+    return ph ?? own ?? null;
   }) : null;
   const backLine = activeLine ? days.map((_, i) => {
     if (activeLine[i] == null) return null;
-    if (rcBack?.[i] != null && rcSeen?.[i] != null && rcSeen[i] >= (phDau?.[i] ?? 0)) return rcBack[i];
-    return newLine?.[i] == null ? null : Math.max(0, activeLine[i] - newLine[i]);
+    if (phDau?.[i] == null) return rcBack?.[i] ?? null;
+    return phNew?.[i] == null || phNew[i] > activeLine[i] ? null : activeLine[i] - phNew[i];
   }) : null;
   const activeSource = [phDau && 'PostHog', (rcSeen || rcChart) && 'RevenueCat'].filter(Boolean).join(' + ') || null;
 
   // ---- DAU: the average over whole live days (today is still being counted, pre-launch days left out) ----
-  const liveActive = clip(activeLine);
-  const whole = liveActive ? liveActive.slice(0, -1).filter((v) => v != null) : [];
-  const dau = liveActive ? (whole.length ? mean(whole) : liveActive.at(-1)) : null;
-  // The period before is only ever one of the tester-free counts. RevenueCat's own chart counts testers, so when it
-  // is all there is for the period before, there is no change to show.
-  const prevDau = [P('posthog.dau'), P('revenuecat.active_customers')].filter(Boolean).sort((x, y) => y.avg - x.avg)[0] || null;
+  const liveActive = analysis.current.rows.map(r => r.a);
+  const prevDau = oldStats.a.value;
   kpis.push({
-    id: 'dau', label: 'DAU', format: 'num', value: dau, prev: prevDau?.avg ?? null,
-    delta: dau != null && prevDau ? change(dau, prevDau.avg, prevLive && prevDau.n >= Math.ceil(n / 2)) : null,
+    id: 'dau', label: 'DAU', format: 'num', value: nowStats.a.value, prev: prevDau,
+    delta: change(nowStats.a.value, prevDau, nowStats.a.comparable),
     sub: phDau && T('posthog.wau') ? [{ label: 'WAU', value: T('posthog.wau').last, format: 'int' }] : [],
-    source: activeSource ? `Active players · ${activeSource}` : null,
-    rule: 'The average over whole days of each day\'s active players: the larger of PostHog\'s count and RevenueCat\'s customers seen that day. Today is left out until it ends.',
+    source: analysis.current.sources.join(' / '),
+    rule: 'Mean active players over observed closed days. PostHog first, RevenueCat last-seen counts as a lower bound where unavailable.',
     spark: liveActive, empty: activeLine ? null : why(['posthog', 'revenuecat']),
   });
 
@@ -193,15 +198,13 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   // on that very day (server/cohorts.js). PostHog's cohorts, else the GameAnalytics read by hand. ----
   const gaFact = (() => { const v = raw.facts?.['manual.ga_cohorts']?.value || null; return v && (platform === 'all' || (v.platform || 'ios') === platform) ? v : null; })();
   const coh = cohortChart({ ph: raw.facts?.['posthog.cohorts']?.value || null, ga: gaFact, platform });
-  const phUnits = coh ? coh.list.filter((u) => u.source === 'posthog') : [], gaUnits = coh ? coh.list.filter((u) => u.source === 'gameanalytics') : [];
-  const kept = (N, shift = 0, only = null) => {
-    const a = addDays(from, -shift), b = addDays(to, -shift);
-    const ph = only !== 'GameAnalytics' && keptIn(phUnits, N, a, b);
-    if (ph) return { ...ph, src: 'PostHog' };
-    const ga = only !== 'PostHog' && keptIn(gaUnits, N, a, b);
-    return ga ? { ...ga, src: 'GameAnalytics' } : null;
+  const gaUnits = coh?.list.filter(u => u.source === 'gameanalytics') || [];
+  const retention = retentionWindow(raw.facts?.['posthog.cohorts']?.value, platform, n, version, liveSince, syncBy.posthog?.state === 'error');
+  const kept = N => {
+    const p = retention.points[N - 1];
+    return p.n ? { rate: p.rate, back: p.back, size: p.n, src: 'PostHog' } : null;
   };
-  const d1 = kept(1), d7 = kept(7, 0, d1?.src), d1Prev = d1 ? kept(1, n, d1.src) : null;
+  const d1 = kept(1), d7 = kept(7), d1Prev = retention.points[0].comparable ? retention.points[0].previous : null;
   kpis.push({
     id: 'retention', label: 'D1 / D7 retention', format: 'pct', value: d1?.rate ?? null, value2: d7?.rate ?? null, pair: true,
     delta: d1 && d1Prev ? change(d1.rate, d1Prev.rate, true, { pp: true }) : null,
@@ -248,8 +251,8 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   // Everyone who has bought over everyone who has played, all time, from RevenueCat's live count: a purchase counts
   // the moment it is made, however new the player. The 7-day cohorts stand in only where there is no live count.
   const rcLive = raw.facts?.['revenuecat.live']?.value?.[platform] || null;
-  const young = rcLive?.customers > 0 ? { rate: (rcLive.unique_payers || 0) / rcLive.customers, paying: rcLive.unique_payers || 0, size: rcLive.customers, young: true } : null;
-  const conv = young || paid7(), convPrev = paid7(n);
+  const young = syncBy.revenuecat?.state !== 'error' && rcLive?.customers > 0 && rcLive.unique_payers != null && rcLive.complete !== false ? { rate: (rcLive.unique_payers || 0) / rcLive.customers, paying: rcLive.unique_payers || 0, size: rcLive.customers, young: true } : null;
+  const conv = syncBy.revenuecat?.state === 'error' ? null : young || paid7(), convPrev = paid7(n);
   kpis.push({
     id: 'conversion', label: 'Conversion rate', format: 'pct', value: conv?.rate ?? null,
     delta: conv && !conv.young && convPrev ? change(conv.rate, convPrev.rate, prevLive, { pp: true }) : null,
@@ -333,6 +336,19 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
         : 'Until the store’s own count is connected, a download is a first launch.',
     };
   }
+  if (downloads && installs && (raw.stores || platform !== 'all')) {
+    const rows = downloads.dates.map(installs);
+    let run = 0;
+    downloads.daily = rows.map(x => x.total);
+    downloads.cumulative = rows.map(x => x.total == null ? null : (run += x.total));
+    downloads.total = run;
+    downloads.official_total = rows.reduce((a, r) => a + r.official, 0);
+    downloads.realtime_tail = rows.reduce((a, r) => a + r.estimate, 0);
+    downloads.today = downloads.daily.at(-1);
+    downloads.yesterday = downloads.daily.at(-2) ?? null;
+    downloads.marks = downloads.marks.map(m => ({ ...m, value: downloads.cumulative[m.day - 1] }));
+    downloads.note = [rows.some(x => x.partial) && 'Missing store dates excluded.', rows.some(x => x.pending) && 'Recent store gaps use first launches for that platform.'].filter(Boolean).join(' ') || null;
+  }
   charts.downloads = downloads || { empty: why(['apple', 'revenuecat', 'posthog']) };
 
   // ---- Where the listing comes up in search ----
@@ -393,7 +409,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   charts.products = items.length ? { items } : { empty: rev ? { kind: 'none', badge: 'No sales in this range', text: '' } : why(['revenuecat']) };
 
   // ---- Extras, shown only when there is something to show ----
-  const extras = {};
+  const extras = { receipts: { today: line('revenuecat.webhook_sales')?.at(-1) ?? null, gross: line('revenuecat.webhook_gross')?.at(-1) ?? null }, analysis, retention, conversion: { lifetime: young, first7: paid7(), payers: rcLive?.payers_by_range?.[range] ?? null, complete: syncBy.revenuecat?.state === 'error' ? false : rcLive?.complete ?? null } };
   // Google Play's listing visitors and installs by search term and by UTM-tagged link, the most visitors first.
   const sources = (kind) => {
     const m = new Map(), of = (k) => m.get(k) || m.set(k, { name: k.replace(/_/g, ' '), visitors: 0, installs: 0 }).get(k);
@@ -484,6 +500,8 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   if (loads?.sum > 0 && !diagLoad) more.push({ label: 'Average load time', value: (T('posthog.load_secs')?.sum || 0) / loads.sum, format: 'secs', source: 'PostHog' });
   // Session length, from the posthog.sessions fact: a median can't be added up from days, so the sync works both out for each range.
   const sess = raw.facts?.['posthog.sessions']?.value?.ranges?.[range]?.[platform];
+  extras.sessions = sess || null;
+  extras.unique = raw.facts?.['posthog.players']?.value?.ranges?.[range]?.[platform] ?? null;
   if (sess?.sessions > 0) more.push({ label: 'Average session', value: sess.avg_secs, format: 'mins', source: 'PostHog' }, { label: 'Median session', value: sess.median_secs, format: 'mins', source: 'PostHog' });
   // gfx_lite is a player a day, so a player on Lite for three days counts three times: player-days, not players.
   if (seen('posthog.dau') && !diagGfx) { tile('posthog.context_lost', 'Lost graphics context', 'sum', 'int', 'PostHog'); tile('posthog.gfx_lite', 'Lite graphics, player-days', 'sum', 'int', 'PostHog'); }
@@ -512,10 +530,10 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   const rcNow = rc?.[platform]?.today?.date === to ? rc[platform] : null, phNow = ph?.[platform]?.today?.date === to && ph[platform].players > 0 ? ph[platform] : null;
   let today = null;
   if (rcNow || phNow) {
-    // New is RevenueCat's (it sees every install); Active and Returning come from whichever saw more players.
-    const lead = phNow && (!rcNow || phNow.today.active > rcNow.today.active) ? phNow : rcNow;
-    const pick = (span) => ({ new: (rcNow || phNow)[span].new, active: lead[span].active, returning: lead[span].returning });
-    const day24 = { ...pick('last24h'), purchases: Math.max(rcNow?.last24h.purchases ?? 0, phNow?.last24h.purchases ?? 0), revenue: rcNow?.last24h.revenue ?? null };
+    // Keep all three counts on the same source.
+    const lead = phNow || rcNow;
+    const pick = (span) => ({ new: lead[span]?.new, active: lead[span]?.active, returning: lead[span]?.returning });
+    const day24 = { ...pick('last24h'), purchases: Math.max(rcNow?.last24h?.purchases ?? 0, phNow?.last24h?.purchases ?? 0), revenue: rcNow?.last24h?.revenue ?? null };
     const now0 = pick('today');
     const where = (rcNow?.countries || []).filter((c) => c.cc && c.cc !== '??');
     const builds = (rcNow?.versions || []).filter((v) => v.version && v.version !== '??');
@@ -565,49 +583,32 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
     // month since launch (MONTH days); players lost is Google's own daily counts. Revenue, purchases and buyers are RevenueCat's.
     const MONTH = 28, daysLive = liveSince ? dates(liveSince, to).length : null;
     const androidOwn = () => {
-      const out = {}, inRange = (k) => (raw.series?.[k] || []).filter(([d]) => (!liveSince || d >= liveSince) && d >= from && d <= to);
-      const byDay = (k) => new Map(inRange(k));
-      const dau = inRange('posthog.dau').filter(([, v]) => v > 0), days = dau.map(([d]) => d), D = dau.reduce((x, [, v]) => x + v, 0);
-      const over = (k) => { const m = byDay(k); return days.some((d) => m.has(d)) ? days.reduce((x, d) => x + (m.get(d) || 0), 0) : null; };
-      const R = over('revenuecat.revenue'), X = over('revenuecat.transactions'), B = over('revenuecat.buyers');
-      const S = over('posthog.play_secs'), N = over('posthog.new_users');
-      const usd = (v) => `$${(v || 0).toFixed(2)}`, onDays = `the ${days.length} ${days.length === 1 ? 'day' : 'days'} PostHog counted players, ${span}`;
-      const loose = D < 300 ? 'Fewer than 300 player-days: read it loosely.' : null;
-      const noBuys = 'No purchases in this range';
-      if (D > 0) {
-        const early = daysLive != null && daysLive < 7 ? `Day ${daysLive} since launch: read it loosely.` : null, both = [early, loose].filter(Boolean).join(' ') || null;
-        if (S != null) {
-          out.playtime = { value: S / D, how: `${int(S / 60)} minutes of play ÷ ${int(D)} player-days, ${onDays} · PostHog`, note: both };
-          out.playtime_per_device = { ...out.playtime, note: ['PostHog counts each install as one player, so a device and a player are the same here.', both].filter(Boolean).join(' ') };
-        }
-        if (N != null) out.returning_dau = { value: (D - N) / D, how: `${int(D - N)} of ${int(D)} player-days were players who had played on an earlier day, ${onDays} · PostHog`, note: [early ? 'In a game\'s first days nearly everyone is new.' : null, loose].filter(Boolean).join(' ') || null };
-        if (R != null) out.arpdau = { value: R / D, how: `${usd(R)} ÷ ${int(D)} player-days, ${onDays} · RevenueCat, PostHog`, note: loose };
-        if (X != null) out.purchases_per_dau = { value: X / D, how: `${int(X)} purchases ÷ ${int(D)} player-days, ${onDays} · RevenueCat, PostHog`, note: loose };
-        if (B != null) out.daily_buyer_ratio = { value: B / D, how: `${int(B)} buyer-days ÷ ${int(D)} player-days, ${onDays} · RevenueCat, PostHog`, note: loose };
-        if (X != null) out.purchases_per_daily_buyer = B > 0 ? { value: X / B, how: `${int(X)} purchases ÷ ${int(B)} buyer-days, ${onDays} · RevenueCat` } : { need: noBuys };
-        if (X != null) out.purchase_value_daily = X > 0 ? { value: R / X, how: `${usd(R)} ÷ ${int(X)} purchases, ${onDays} · RevenueCat` } : { need: noBuys };
+      const out = {};
+      for (const id of ['playtime','arpdau','purchases_per_dau','daily_buyer_ratio','purchases_per_daily_buyer','purchase_value_daily']) {
+        const metric = nowStats[id];
+        const top = id === 'playtime' ? int(metric.numerator / 60) + ' minutes' : ['arpdau', 'purchase_value_daily'].includes(id) ? '$' + metric.numerator?.toFixed(2) : int(metric.numerator);
+        const unit = id === 'purchase_value_daily' ? 'purchases' : id === 'purchases_per_daily_buyer' ? 'buyer-days' : 'player-days';
+        const early = metric.denominator < 300 || metric.days !== n;
+        out[id] = { value: metric.value, early, how: `${top} ÷ ${int(metric.denominator)} ${unit} · ${metric.days} of ${n} completed days · ${id==='playtime'?'PostHog':'RevenueCat'}`,
+          note: early ? 'Small sample or partial coverage. Read the inputs before comparing.' : null,
+          need: ['purchase_value_daily','purchases_per_daily_buyer'].includes(id) ? 'No purchases in this range' : 'No matched days' };
       }
-      const total = (k) => { const pts = inRange(k); return pts.length ? pts.reduce((x, [, v]) => x + (v || 0), 0) : null; };
-      const Rall = total('revenuecat.revenue'), Xall = total('revenuecat.transactions');
-      if (Xall != null) out.purchase_value = Xall > 0 ? { value: Rall / Xall, how: `${usd(Rall)} ÷ ${int(Xall)} purchases, ${liveSince && liveSince > from ? `since launch on ${liveSince}` : span} · RevenueCat` } : { need: 'No purchases since launch' };
-      // Monthly: the last 30 days, whatever the range, as Play's monthly figures are (Play's own month is 28 days).
-      const M = raw.facts?.['posthog.players']?.value?.ranges?.['30d']?.[platform] ?? null, m0 = addDays(to, -29);
-      const month = (k) => { const pts = (raw.life?.[k] || []).filter(([d]) => d >= m0 && d <= to); return pts.length ? pts.reduce((x, [, v]) => x + (v || 0), 0) : null; };
-      const R30 = month('revenuecat.revenue'), X30 = month('revenuecat.transactions'), P30 = rcLive?.payers_by_range?.['30d'] ?? null;
-      const last30 = 'the last 30 days';
-      if (M > 0) {
-        const since = (raw.series?.['posthog.dau'] || []).find(([, v]) => v > 0)?.[0];
-        const mLoose = [since > m0 ? `PostHog has counted players only since ${since}.` : null, M < 100 ? 'Fewer than 100 players: read it loosely.' : null].filter(Boolean).join(' ') || null;
-        if (R30 != null) out.arpmau = { value: R30 / M, how: `${usd(R30)} ÷ ${int(M)} different players, ${last30} · RevenueCat, PostHog`, note: mLoose };
-        if (X30 != null) out.purchases_per_mau = { value: X30 / M, how: `${int(X30)} purchases ÷ ${int(M)} different players, ${last30} · RevenueCat, PostHog`, note: mLoose };
-        if (P30 != null) out.buyer_ratio = { value: P30 / M, how: `${int(P30)} ${P30 === 1 ? 'player' : 'different players'} who bought ÷ ${int(M)} who played, ${last30} · RevenueCat, PostHog`, note: mLoose };
-      }
-      if (X30 != null && P30 != null) out.purchases_per_monthly_buyer = P30 > 0 ? { value: X30 / P30, how: `${int(X30)} purchases ÷ ${int(P30)} ${P30 === 1 ? 'player' : 'different players'} who bought, ${last30} · RevenueCat` } : { need: 'No purchases in the last 30 days' };
-      // Players lost: Google's uninstalls over its active devices, day by day since launch, as one rate.
-      const ai = byDay('google.active_installs'), un = byDay('google.uninstalls'), lossDays = [...ai].filter(([d, v]) => v > 0 && un.has(d)).map(([d]) => d);
-      const A = lossDays.reduce((x, d) => x + ai.get(d), 0), U = lossDays.reduce((x, d) => x + un.get(d), 0);
-      if (!A && raw.series?.['google.active_installs']?.length) out.user_loss = { need: `Google Play has posted no day since launch${liveSince ? ` on ${liveSince}` : ''} yet` };
-      if (A > 0) out.user_loss = { value: U / A, how: `${int(U)} uninstalls ÷ ${int(A)} active-device days, ${lossDays.length} days from ${lossDays[0]} to ${lossDays.at(-1)} · Google Play`, note: A / lossDays.length < 100 ? 'Fewer than 100 active devices a day: one uninstall moves it a lot.' : null };
+      // Rolling Play measures use exactly the same 28 dates, independent of
+      // the selected period. Do not substitute devices for users.
+      const players = fact('posthog.players');
+      const sameDay = players?.today === to && rcLive?.today?.date === to && rcLive.complete;
+      const M = sameDay ? players.ranges?.['28d']?.[platform] : null;
+      const B = sameDay ? rcLive.payers_by_range?.['28d'] : null;
+      const month = k => {
+        const pts = (raw.life?.['revenuecat.' + k] || []).filter(([d]) => d >= addDays(to,-27) && d <= to);
+        return pts.length === 28 && sameDay ? pts.reduce((x, [, v]) => x + v, 0) : null;
+      };
+      const R = month('revenue'), X = month('transactions');
+      for (const [id, top, bottom, unit] of [
+        ['purchase_value', R, X, 'purchases'], ['purchases_per_monthly_buyer', X, B, 'buyers'],
+        ['buyer_ratio', B, M, 'players'], ['arpmau', R, M, 'players'], ['purchases_per_mau', X, M, 'players'],
+      ]) out[id] = { value: rate(top, bottom), how: `${top} ÷ ${bottom} ${unit} · 28 days through ${to} (today in progress)`,
+        early: bottom < 100, need: bottom === 0 ? 'No ' + unit + ' in 28 days' : 'Waiting for matching 28-day observations' };
       return out;
     };
     const rows = [];
@@ -630,9 +631,12 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
       // o.peers false keeps a row off the peers (Apple's retention is iOS players alone: not the all-platforms view).
       const q = o.peers !== false && peers?.[id]?.p50 != null ? peers[id] : null, value = o.value ?? null;
       const scale = q ? { average: q.p50, low: q.p25, high: q.p75, top: null, percentiles: true } : { average: b.mid ?? null, low: b.low ?? null, high: b.high ?? null, top: b.top ?? null, percentiles: false };
+      const point = /^d(1|7|30)$/.test(id) ? retention.points[+id.slice(1) - 1] : null;
+      const early = !!(o.early || (point && (retention.partial || point.n < 100 || !point.comparable))
+        || (id.endsWith('_month') && (platform === 'all' || !o.mature)) || (id === 'paying_players' && (conv?.young || conv?.size < 100)));
       rows.push({
-        id, group, label: b.label, what: o.what || b.what, format: o.format || 'pct', value, how: value != null ? o.how : null, ...scale,
-        peer_group: q ? peers.group || null : null, ...(q ? placed(value, q, b.lower) : beside(value, b)),
+        id, group, early, label: o.label || b.label, what: o.what || b.what, format: o.format || 'pct', value, how: value != null ? o.how : null, ...scale,
+        peer_group: q ? peers.group || null : null, ...(early ? none : q ? placed(value, q, b.lower) : beside(value, b)),
         where: q ? `${b.peers_where}${peersRead(q)}${peers.before?.[id] ? ` ${peers.before[id]}` : ''}` : b.where, source: q ? peersSource(b, q) : b.source, url: q ? b.peers_url : b.url, need: value == null ? o.need || 'No figure yet' : null, note: (value != null && o.note) || null,
       });
     };
@@ -644,7 +648,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
       const pastMonth = downloads.days_live > 30;
       const actual = pastMonth ? total(month) : downloads.total;
       add('Getting found', 'downloads_month', bench.downloads_month, {
-        format: 'int', value: actual,
+        format: 'int', value: actual, mature: pastMonth && month.length === 30,
         how: pastMonth
           ? `${int(actual)} in the first 30 days · ${downloads.source}`
           : `${int(actual)} in the first ${downloads.days_live} ${downloads.days_live === 1 ? 'day' : 'days'} · ${downloads.source}`,
@@ -652,47 +656,19 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
       });
     }
     if (platform !== 'android') {
-      // Downloads beside page views come from the same analytics reports, so both cover the same days; the sales count stands in without them.
-      // Use Apple's Unique Counts (unique devices per day) when present so repeated views by the same shopper do not deflate conversion rates.
-      const first = sums('apple.an_downloads') ?? sums('apple.downloads'), again = sums('apple.an_downloads') != null ? sums('apple.an_redownloads') || 0 : null;
-      const direct = sums('apple.an_downloads') != null ? sums('apple.an_downloads_direct') || 0 : null;
-      const shownU = sums('apple.impressions_unique'), shown = shownU ?? sums('apple.impressions');
-      const openedU = sums('apple.page_views_unique'), opened = openedU ?? sums('apple.page_views');
-      add('Getting found', 'store_conversion', bench.store_conversion, {
-        value: again != null ? rate(first + again, shown) : null, need: needApple,
-        how: `${int((first || 0) + (again || 0))} downloads and redownloads ÷ ${int(shown || 0)} ${shownU != null ? 'unique impressions (daily)' : 'impressions'}, ${span}`,
-        note: shownU == null && shown != null ? 'Using total impressions until the next App Store sync fills unique counts.' : null,
+      const apple = (id, m, label, description, note) => add('Getting found', id, bench[id], {
+        label, value: m.value, early: m.days < n, need: needApple, note,
+        how: `${int(m.numerator)} ÷ ${int(m.denominator)} · ${description} · ${m.days} of ${n} completed days · iOS`,
       });
-      // Page to download: all first downloads ÷ unique product page views — matches AppTweak's published benchmark
-      // definition (which does not subtract direct Get taps in search results). Direct taps and the page-only rate
-      // are noted in the info popover.
-      const fromPage = first != null && direct != null ? Math.max(0, first - direct) : null;
-      const pageOnly = direct > 0 && opened > 0 ? Math.round((fromPage / opened) * 100) : null;
-      add('Getting found', 'page_to_download', bench.page_to_download, {
-        value: rate(first, opened), need: needApple,
-        how: `${int(first || 0)} first downloads ÷ ${int(opened || 0)} ${openedU != null ? 'unique page views (daily)' : 'page views'}, ${span}`,
-        note: [
-          direct > 0 ? `${int(direct)} of the ${int(first)} tapped Get in search results without opening the page${pageOnly != null ? ` (page-only: ${pageOnly}%)` : ''}.` : null,
-          openedU == null && opened != null ? 'Using total page views until the next App Store sync fills unique counts.' : null,
-        ].filter(Boolean).join(' ') || null,
-      });
-      // Match units on search clicks: unique over unique when both exist, else total over total.
-      const sViewsU = sums('apple.page_views_search_unique'), sShownU = sums('apple.impressions_search_unique');
-      const useSearchU = sViewsU != null && sShownU != null;
-      const searchViews = useSearchU ? sViewsU : sums('apple.page_views_search'), searchShown = useSearchU ? sShownU : sums('apple.impressions_search');
-      add('Getting found', 'search_clicks', bench.search_clicks, {
-        value: rate(searchViews, searchShown), need: sums('apple.impressions') != null ? 'Comes with the next App Store sync' : needApple,
-        how: `${int(searchViews || 0)} ${useSearchU ? 'unique page views' : 'page views'} from search ÷ ${int(searchShown || 0)} ${useSearchU ? 'unique impressions' : 'impressions'} in search, ${span}`,
-      });
+      apple('store_conversion', nowStats.store_conversion, 'Store conversion', 'downloads including redownloads ÷ '+(analysis.useTotalShows?'total':'unique')+' impressions');
+      apple('page_to_download', nowStats.page_to_download, 'Downloads per page view', 'all first downloads ÷ '+(analysis.useTotalViews?'total':'unique')+' page views',
+        nowStats.pageOnly.value != null ? `Includes players who tapped Get in search results (page-only: ${+(100 * nowStats.pageOnly.value).toFixed(1)}%).` : 'Includes direct Get taps.');
+      apple('search_clicks', nowStats.search, 'Search clicks', (analysis.totalSearch?'total':'unique')+' views ÷ impressions in search');
     } else {
-      // Google Play's store listing: the installs made from it over everyone who opened it, from launch day on
-      // (closed-test visitors before it would count otherwise).
-      const fromLaunch = (k) => { const pts = (raw.series?.[k] || []).filter(([d]) => !liveSince || d >= liveSince); return pts.length ? pts.reduce((x, [, v]) => x + (v || 0), 0) : null; };
-      const got = fromLaunch('google.store_acquisitions'), seen = fromLaunch('google.store_visitors');
-      add('Getting found', 'page_to_download', bench.page_to_download, {
-        value: rate(got, seen), need: 'Comes with Google Play’s store performance export',
-        how: `${int(got || 0)} installs from the store listing ÷ ${int(seen || 0)} visitors to it, ${liveSince && liveSince > from ? `since launch on ${liveSince}` : span} · Google Play`,
-      });
+      const m = nowStats.listing;
+      add('Getting found', 'page_to_download', bench.page_to_download, { value: m.value, early: m.days < n,
+        how: `${m.numerator} installs ÷ ${m.denominator} visitors · ${m.days} of ${n} completed days · Google Play`,
+        need: 'Waiting for matching Google Play listing reports' });
     }
 
     // Returning players: day N retention from cohorts (PostHog's, else the hand-read ones). Nothing stands in for
@@ -702,7 +678,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
     // Play Console peer figure, so they stay on the iOS and all-platforms views.
     const playOnly = platform === 'android';
     const pct1 = (r) => `${(r * 100).toFixed(1)}%`;
-    for (const N of playOnly ? [] : [1, 7, 30]) {
+    for (const N of [1, 7, 30]) {
       const k = kept(N), ga = k?.src === 'PostHog' && gaUnits.length ? keptAll(gaUnits, N) : null, ios = { peers: platform === 'ios' };
       const b = { what: R.what, where: R.where, source: R.source, url: R.url, peers_where: R.peers_where, peers_source: R.peers_source, peers_url: R.peers_url, ...forP(R[`d${N}`]) };
       const gaNote = ga ? `GameAnalytics (${gaFact.versions || 'before PostHog'}, kept apart): ${int(ga.back)} of ${int(ga.size)}, ${pct1(ga.rate)}, on UTC days with old saves in.` : null;
@@ -715,7 +691,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
     else if (S?.secs > 0) add('Playing', 'session_length', bench.session_length, { format: 'mins', value: S.secs, how: `${int(S.sessions)} sessions · ${readOn}`, note: S.note || null });
     else { const secs = rate(sums('apple.session_seconds'), sums('apple.sessions')); add('Playing', 'session_length', bench.session_length, { format: 'mins', value: secs, how: `${int(sums('apple.sessions') || 0)} sessions from players who share usage with Apple, ${span}`, need: 'Needs session lengths' }); }
     // Play time a day off the App Store is PostHog's, as Android's is, so it moves with every sync; the GameAnalytics read only where PostHog has none.
-    const ownPlay = playOnly ? null : androidOwn().playtime;
+    const ownPlay = playOnly || !nowStats.playtime.days ? null : androidOwn().playtime;
     if (ownPlay) add('Playing', 'playtime', bench.playtime, { format: 'mins', ...ownPlay });
     else if (!playOnly && S?.per_player_day_secs > 0) add('Playing', 'playtime', bench.playtime, { format: 'mins', value: S.per_player_day_secs, how: `${int(S.player_days)} days of play, ${(S.sessions / S.player_days).toFixed(1)} sessions each · ${readOn}`, note: S.note || null });
     // Rows only Google measures, the game's figure and its peers read from Play Console together, so both share one
@@ -723,7 +699,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
     // Ours first, worked out from what we sync (own[id]); Play Console's figure for the game only where we have none
     // (the store listing's). A monthly row means nothing before a month since launch, so it waits for one.
     const own = playOnly ? androidOwn() : {};
-    const MONTHLY = new Set(['dau_mau', 'monthly_returning', 'buyer_ratio', 'arpmau', 'purchases_per_mau', 'purchases_per_monthly_buyer']);
+    const MONTHLY = new Set(['purchase_value', 'dau_mau', 'monthly_returning', 'buyer_ratio', 'arpmau', 'purchases_per_mau', 'purchases_per_monthly_buyer']);
     const fromGoogle = (group, id, format) => {
       const q = peers?.[id]; if (platform !== 'android' || q?.p50 == null || rows.some((r) => r.id === id)) return;
       if (MONTHLY.has(id) && daysLive != null && daysLive < MONTH) add(group, id, bench[id], { format, need: `Needs a month since launch: day ${daysLive} of ${MONTH}` });
@@ -766,7 +742,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
     const lifeRev = raw.life?.['revenuecat.revenue'], start = downloads?.launched;
     if (lifeRev && start) {
       const end = addDays(start, 29), month = lifeRev.filter(([d]) => d >= start && d <= end), age = Math.min(30, dates(start, to).length);
-      add('Paying', 'revenue_month', bench.revenue_month, { format: 'usd', value: month.length ? month.reduce((x, [, v]) => x + (v || 0), 0) : null, how: `In the first ${age} ${age === 1 ? 'day' : 'days'} · RevenueCat`, need: 'The first month is not on record' });
+      add('Paying', 'revenue_month', bench.revenue_month, { format: 'usd', mature: end < to && month.length === 30, value: month.length ? month.reduce((x, [, v]) => x + (v || 0), 0) : null, how: `In the first ${age} ${age === 1 ? 'day' : 'days'} · RevenueCat`, need: 'The first month is not on record' });
     }
     benchmarks = { genre, groups: ['Getting found', 'Playing', 'Paying'].filter((g) => rows.some((r) => r.group === g)), rows };
   }
@@ -780,7 +756,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
     if (downloads) {
       // Average whole completed days (omit today in progress when earlier days exist) so a partial day never drags down pace.
       const completed = downloads.daily.length > 1 ? downloads.daily.slice(0, -1).filter((v) => v != null) : downloads.daily.filter((v) => v != null);
-      if (completed.length) {
+      if (completed.length >= 7) {
         const pace = completed.reduce((a, v) => a + v, 0) / completed.length;
         const recent = completed.length >= 7 ? completed.slice(-7) : null;
         const pace7 = recent ? recent.reduce((a, v) => a + v, 0) / recent.length : null;
@@ -807,8 +783,8 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
       }
     }
     if (revLine) {
-      const completedRev = revLine.length > 1 ? revLine.slice(0, -1).filter((v) => v != null) : revLine.filter((v) => v != null);
-      if (completedRev.length) {
+      const completedRev = analysis.current.rows.map(x => x.r).filter(v => v != null);
+      if (completedRev.length >= 7) {
         const revPace = completedRev.reduce((a, v) => a + v, 0) / completedRev.length;
         revBasis = `$${revPace.toFixed(2)}/day over ${completedRev.length} completed ${completedRev.length === 1 ? 'day' : 'days'} in the ${n}D range · RevenueCat`;
         tiles.push({ id: 'rev_30d', label: '30-day revenue', value: revPace * 30, format: 'usd', sub: 'projected' });
@@ -822,7 +798,7 @@ export function buildGame(raw, { range = '30d', now = Date.now(), diagnostics = 
   return {
     game, range, platform, from, to, days: n, state, state_label: STATE_WORD[state] || 'Pre-launch',
     clock: { zone, name: zoneName(zone, now) }, today,
-    has_data: Object.keys(totals).length > 0, kpis, charts, extras, alerts, alerts_status: alertsStatus, sync,
+    has_data: Object.keys(totals).length > 0, kpis, charts, extras: state === 'live' ? extras : Object.fromEntries(Object.keys(extras).map(k => [k, k === 'diagnostics' ? extras.diagnostics : null])), alerts, alerts_status: alertsStatus, sync,
     nav: (raw.nav || []).map(gameInfo), generated_at: new Date(now).toISOString(),
   };
 }
@@ -841,9 +817,19 @@ export function buildOverview(raw, { range = '30d', now = Date.now(), diagnostic
   const total = (id, format, label, source) => {
     const ks = views.map((v) => ({ k: v.kpis.find((k) => k.id === id), ds: v.charts.revenue?.dates || v.charts.players?.dates })).filter((x) => x.k.value != null);
     if (!ks.length) return { id, label, format, value: null, delta: null, sub: [], source: null, spark: null, empty: { kind: 'none', badge: 'No live data yet', text: '' } };
-    const value = ks.reduce((a, { k }) => a + k.value, 0), withPrev = ks.filter(({ k }) => k.prev != null && k.delta);
+    let value = ks.reduce((a, { k }) => a + k.value, 0), withPrev = ks.filter(({ k }) => k.prev != null && k.delta);
     const aligned = ks.map(({ k, ds }) => (k.spark && ds && k.spark.length === ds.length ? align(ds, k.spark) : k.spark));
-    const spark = days.map((_, i) => { const vs = aligned.map((s) => s?.[i]).filter((v) => v != null); return vs.length ? vs.reduce((a, v) => a + v, 0) : null; });
+    let spark = days.map((_, i) => { const vs = aligned.map((s) => s?.[i]).filter((v) => v != null); return vs.length ? vs.reduce((a, v) => a + v, 0) : null; });
+    if (id === 'dau') {
+      const games = views.filter(v => v.state === 'live').map(v => v.extras.analysis).filter(Boolean);
+      const axis = [...new Set(games.flatMap(g => g.current.rows.map(r => r.date)))].sort();
+      spark = axis.map(d => {
+        const active = games.map(g => g.launch && d < g.launch ? 0 : g.current.rows.find(r => r.date === d)?.a);
+        return active.every(Number.isFinite) ? active.reduce((a, b) => a + b, 0) : null;
+      });
+      const observed = spark.filter(Number.isFinite);
+      value = observed.length ? mean(observed) : null;
+    }
     return {
       id, label, format, value, sub: [], source, spark, empty: null,
       delta: withPrev.length === ks.length ? change(value, withPrev.reduce((a, { k }) => a + k.prev, 0)) : null,

@@ -26,8 +26,8 @@ export function units({ ph, ga, platform }) {
     const today = ph.today;
     for (const [p, d0, v, seen] of ph.players) {
       if (platform !== 'all' && p !== platform) continue;
-      const set = new Set(seen);
-      out.push({ source: 'posthog', p, d0, v, n: 1, done: (N) => addDays(d0, N) < today, back: (N) => (N === 0 || set.has(N) ? 1 : 0), seen });
+      const set = new Set(seen), age = (Date.parse(today) - Date.parse(d0)) / DAY;
+      out.push({ source: 'posthog', p, d0, v, n: 1, done: (N) => N < age, back: (N) => (N === 0 || set.has(N) ? 1 : 0), seen });
     }
   }
   if (ga?.groups?.length && (platform === 'all' || (ga.platform || 'ios') === platform)) {
@@ -128,4 +128,47 @@ export function cohortChart({ ph, ga, platform }) {
     };
   });
   return { lines: { total, version, week }, summary, list };
+}
+
+// One return-date window for every surface. A return on day 7 contributes
+// exactly once to D7, regardless of any activity on days 1–6.
+export function retentionWindow(ph, platform, n, version = '', launch = null, failed = false) {
+  const all = (ph?.players || []).filter(([p]) => platform === 'all' || platform === p);
+  const versions = [...new Set(all.map(x => x[2] || '?'))].sort((a, b) => vcmp(b, a));
+  const rows = version ? all.filter(x => (x[2] || '?') === version) : all;
+  const through = ph?.today ? addDays(ph.today, -1) : null, from = through && addDays(through, 1 - n);
+  const priorFrom = from && addDays(from, -n), priorTo = from && addDays(from, -1);
+  const first = rows.reduce((min, x) => !min || x[1] < min ? x[1] : min, null);
+  const start = first || launch;
+  const partial = !!(failed || ph?.truncated || ph?.excluded?.unlisted);
+  const weeks = new Map(), histogram = Array(8).fill(0);
+  const bucket = () => ({ n: 0, back: 0, rate: null });
+  const points = Array.from({ length: LAST_DAY }, (_, i) => {
+    const day = i + 1, starts = from && addDays(from, -day);
+    return { day, starts, ends: through && addDays(through, -day), ready: start && addDays(start, day + 1),
+      ...bucket(), previous: bucket(), comparable: !!(!partial && priorFrom && first && first <= addDays(priorFrom, -day)) };
+  });
+  if (through) for (const [, d0, , seen] of rows) {
+    const age = Math.round((Date.parse(through) - Date.parse(d0)) / DAY);
+    if (age < 0) continue;
+    const played = new Set(seen);
+    for (let day = Math.max(1, age - 2 * n + 1); day <= Math.min(age, LAST_DAY); day++) {
+      const item = points[day - 1], bin = age - day < n ? item : item.previous;
+      bin.n++;
+      if (played.has(day)) bin.back++;
+    }
+    if (age >= 7 && age < n + 7) histogram[[...played].filter(x => x >= 1 && x <= 7).length]++;
+    if (age < n) {
+      const week = weekOf(d0);
+      if (!weeks.has(week)) weeks.set(week, { week, n: 0, d1: bucket(), d7: bucket() });
+      const w = weeks.get(week); w.n++;
+      for (const day of [1, 7]) if (age >= day) { const bin = w['d' + day]; bin.n++; if (played.has(day)) bin.back++; }
+    }
+  }
+  const byWeek = [...weeks.values()].sort((a, b) => b.week.localeCompare(a.week));
+  for (const bin of [...points.flatMap(p => [p, p.previous]), ...byWeek.flatMap(w => [w.d1, w.d7])]) if (bin.n) bin.rate = bin.back / bin.n;
+  for (const p of points) p.comparable &&= !!(p.n && p.previous.n);
+  const size = histogram.reduce((a, b) => a + b, 0), back = size - histogram[0];
+  return { points, versions, version, through, from, priorFrom, priorTo, partial, asOf: ph?.as_of || null, zone: ph?.zone || 'America/Chicago',
+    excluded: ph?.excluded, truncated: !!ph?.truncated, byWeek, firstWeek: { n: size, back, rate: size ? back / size : null, histogram } };
 }

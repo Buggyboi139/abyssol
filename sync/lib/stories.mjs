@@ -118,9 +118,11 @@ export function tell(p, since) {
     tag: tagOf(p.id), new: isNew, platform: p.platform, version: p.version || null, country: p.country || null, launches: launches || null,
     first_seen: new Date(p.first).toISOString(), last_seen: new Date(p.last).toISOString(), played_secs: Math.round(played) || null,
     head, lines, flags,
+    // Event keys and counts only, never properties, distinct ids or raw payloads.
+    events: p.events.filter(e => /^[a-zA-Z][\w.:-]{0,119}$/.test(e.event)).map(e => [e.event, e.n]).sort((a, b) => b[1] - a[1]),
     facts: {
       load_secs: loadSecs, ftue, gfx: level || null, screen: screen ? `${screen[1]} × ${screen[2]}` : null,
-      areas: areas.slice(0, 4).map((x) => ({ name: words(x.name), secs: Math.round(x.secs) })),
+      areas: areas.map((x) => ({ name: words(x.name), secs: Math.round(x.secs) })),
       quests: quest.offered || quest.accepted || quest.done ? quest : null,
       chapters: finished.length || begun.length ? { finished, begun } : null,
       runway: runway.opened || runway.rated || runway.sent || runway.entered ? runway : null,

@@ -48,7 +48,7 @@ export async function sync({ what = 'all', games = loadGames(), zone = loadZone(
   store ||= new Store({ url: env.SUPABASE_URL, key: env.SUPABASE_SERVICE_ROLE_KEY, dryRun, fetchImpl });
   await store.syncGames(gameRows(games, zone));
 
-  const cache = new Map(), runs = [], today = dayIn(now, zone);
+  const cache = new Map(), receipts = [], runs = [], today = dayIn(now, zone);
   for (const game of picked) {
     const platforms = livePlatforms(game, force);
     for (const name of names) {
@@ -78,6 +78,7 @@ export async function sync({ what = 'all', games = loadGames(), zone = loadZone(
             }
           }
           if (facts.length) await store.writeFacts(facts.map((f) => ({ game_slug: game.slug, key: f.key, value: f.value })));
+          receipts.push(...(res.receipts || []));
         }
         catch (e) { res = { status: 'error', message: `Pulled, but the database refused the rows: ${e.message}` }; }
       }
@@ -89,7 +90,7 @@ export async function sync({ what = 'all', games = loadGames(), zone = loadZone(
   // What changed goes to the phones that asked (server/notify.js). A failure here never fails the sync.
   let pushed = null;
   if (!dryRun) {
-    try { pushed = await notifyChanges(env, store, { fetchImpl }); if (pushed.messages.length) log(`push    ${pushed.messages.length} change${pushed.messages.length > 1 ? 's' : ''}, ${pushed.sent} sent, ${pushed.failed} failed`); }
+    try { pushed = await notifyChanges(env, store, { fetchImpl, receipts }); if (pushed.messages.length) log(`push    ${pushed.messages.length} change${pushed.messages.length > 1 ? 's' : ''}, ${pushed.sent} sent, ${pushed.failed} failed`); }
     catch (e) { log(`push    could not check for changes: ${e.message}`); }
   }
   return { runs, daily: store.kept.daily, hourly: store.kept.hourly, facts: store.kept.facts, diagnostics: store.kept.diagnostics, pushed };
@@ -141,7 +142,7 @@ async function main() {
     console.log(`\n${daily.length} daily and ${hourly.length} hourly rows would be written. Sum over the days pulled:`);
     for (const [k, t] of [...tot].sort()) console.log(`  ${k.padEnd(74)} ${String(Math.round(t.sum * 100) / 100).padStart(10)}  (${t.n} days)`);
     if (facts.length) console.log(`\n${facts.length} facts would be written:`);
-    for (const f of facts) console.log(`  ${f.game_slug}  ${f.key}  ${JSON.stringify(f.value).slice(0, process.env.SYNC_LOG === 'full' ? 100000 : 700)}`);
+    for (const f of facts) if (f.key !== "revenuecat.purchase_history") console.log(`  ${f.game_slug}  ${f.key}  ${JSON.stringify(f.value).slice(0, process.env.SYNC_LOG === 'full' ? 100000 : 700)}`);
     if (diagnostics.length) console.log(`\n${diagnostics.length} diagnostics snapshots would be written:`);
     for (const d of diagnostics) console.log(`  ${d.game_slug}  ${d.section}  ${d.window_days}d to ${d.day}  ${JSON.stringify(d.value).slice(0, process.env.SYNC_LOG === 'full' ? 100000 : 700)}`);
   }

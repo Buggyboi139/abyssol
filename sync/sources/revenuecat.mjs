@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // RevenueCat API v2: players and sales, counted here from the customer list
 // and each customer's purchases rather than from RevenueCat's charts, because
 // the charts count UTC days, count testers, and count the owner's own test
@@ -35,9 +36,6 @@ const STORE_PLATFORM = { app_store: 'ios', mac_app_store: 'ios', play_store: 'an
 // A purchase on day 4 to 7 changes an install day up to 7 days back, so the conversion rows reach back at least 8
 // days whatever the run's window; 14 also rides out a week of missed runs.
 const CONV_BACK = 14, MATURE = 7 * DAY;
-// Purchases are read as far back as the longest range, so each range's count of paying customers is whole.
-const PAYERS_BACK = Math.max(...Object.values(RANGES));
-
 export async function run(ctx) {
   const { game, env, fetchImpl, days, platforms, today, now, zone = 'UTC' } = ctx;
   const key = ownEnv(env, game, 'REVENUECAT_API_KEY');
@@ -47,6 +45,7 @@ export async function run(ctx) {
   const pages = async (path, max = 5000) => {
     const out = []; let next = path;
     for (let i = 0; next && i < max; i++) { const j = await get(next); out.push(...(j.items || [])); next = j.next_page || null; }
+    if (next) throw new Error('Incomplete RevenueCat pagination');
     return out;
   };
   const notes = [];
@@ -61,7 +60,7 @@ export async function run(ctx) {
   const live = new Set(platforms), yesterday = addDays(today, -1);
   const todayStart = dayStart(today, zone), dayAgo = now - DAY;
   const convDates = dateRange(addDays(today, -Math.max(days, CONV_BACK)), today), inConv = new Set(convDates);
-  const rangeStart = Object.fromEntries(Object.entries(RANGES).map(([k, n]) => [k, dayStart(addDays(today, -(n - 1)), zone)]));
+  const rangeStart = Object.fromEntries(Object.entries({ ...RANGES, "28d": 28 }).map(([k, n]) => [k, dayStart(addDays(today, -(n - 1)), zone)]));
 
   // ---- Everyone RevenueCat has seen, and who is a tester ----
   const excluded = new Set(String(ownEnv(env, game, 'REVENUECAT_EXCLUDE') || '').split(/[\s,]+/).filter(Boolean));
@@ -87,35 +86,56 @@ export async function run(ctx) {
   const readWhole = customers.length + Object.values(testers).reduce((a, n) => a + n, 0);
   if (readWhole > 8000) notes.push(`${readWhole} customers are read whole every run: move to an incremental pull before about 15,000`);
 
-  // ---- Purchases: read for whoever was around on a day RevenueCat's chart shows a sale, and for today's players ----
-  // The chart is asked for the longest range, not the run's window: who paid in the last 90 days, and whether a
-  // customer who installed a week ago has bought since, both need sales from before a 3-day window.
-  const windowStart = dayStart(addDays(today, -Math.max(days, PAYERS_BACK)), zone), limit = Math.max(800, days * 150);
-  let saleDays = null;
-  try {
-    const qs = new URLSearchParams({ start_date: addDays(ymd(windowStart), -1), end_date: addDays(ymd(now), 1), resolution: 'day' });
-    const j = await get(`${base}/charts/revenue?${qs}`);
-    const at = (j.measures || []).findIndex((m) => /transaction/i.test(m.display_name || ''));
-    saleDays = (j.values || []).filter((v) => (v.measure ?? 0) === at && +v.value > 0).map((v) => v.cohort * 1000);
-  } catch (e) { notes.push(`revenue chart: ${e.message}`); }
-  const around = (c, t0, t1) => c.first < t1 && c.last >= t0;
-  const recent = customers.filter((c) => c.last >= Math.min(todayStart, dayAgo));
-  const scan = new Set();
-  if (saleDays === null) { for (const c of customers) if (around(c, windowStart, now + DAY)) scan.add(c); } // no chart: everyone in the window
-  else for (const t of saleDays) for (const c of customers) if (around(c, t - DAY / 2, t + DAY * 1.5)) scan.add(c);
-  if (recent.length <= 200) for (const c of recent) scan.add(c);
-  let list = [...scan].sort((a, b) => b.last - a.last);
-  if (list.length > limit) { notes.push(`purchases read for the ${limit} most recent of ${list.length} customers, so paying customers may be undercounted`); list = list.slice(0, limit); }
+  // A private, keyed checkpoint for complete histories, including dormant buyers.
+  const ledgerKey = 'revenuecat.purchase_history';
+  const ledger = await ctx.fact?.(ledgerKey) || {};
+  const receipts = [];
+  const entries = {}, changed = [], review = [], dirty = new Set(ledger.dirty), products = new Set(ledger.products);
+  for (const c of customers) {
+    c.hash = createHash('sha256').update(game.slug + ':' + c.id).digest('hex');
+    const prior = ledger.entries?.[c.hash];
+    if (prior) {
+      entries[c.hash] = prior;
+      c.buys = prior.buys;
+      c.tester = prior.tester;
+    }
+    if (!prior || c.last !== prior.last) changed.push(c);
+    else if (c.last >= dayAgo || prior.checked < now - (prior.buys.length ? DAY : 14 * DAY)) review.push(c);
+  }
+  // Prioritize unchecked records on the next run. Never replace confirmed
+  // sales with an incomplete initial scan.
+  const cap = ctx.batchSize ?? (ctx.pause === 0 ? Infinity : 400);
+  const byCheck = (a, b) => (entries[a.hash]?.checked || 0) - (entries[b.hash]?.checked || 0);
+  const list = [...changed.sort(byCheck), ...review.sort(byCheck)].slice(0, cap);
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
+    const before = c.buys;
+    c.buys = []; c.tester = false;
+    const ids = new Set();
     if (i) await sleep(ctx.pause ?? 140); // 480 calls a minute
     for (const b of await pages(`${base}/customers/${encodeURIComponent(c.id)}/purchases?limit=100`, 20)) {
+      if (b.id && ids.has(b.id)) continue;
+      if (b.id) ids.add(b.id);
       if (String(b.environment).toLowerCase() !== 'production') { c.tester = true; continue; }
       const p = STORE_PLATFORM[b.store];
       if (!live.has(p) || excluded.has(b.id) || /refund/i.test(b.status || '')) continue;
-      c.buys.push({ p, at: +b.purchased_at || 0, product: b.product_id, n: +b.quantity || 1, gross: +b.revenue_in_usd?.gross || 0, proceeds: +b.revenue_in_usd?.proceeds || 0 });
+      const receipt = b.store_purchase_identifier ? 'purchase:' + createHash('sha256').update(game.slug + ':' + b.store_purchase_identifier).digest('hex') : null;
+      c.buys.push({ receipt, p, at: +b.purchased_at || 0, product: b.product_id, n: +b.quantity || 1, gross: +b.revenue_in_usd?.gross || 0, proceeds: +b.revenue_in_usd?.proceeds || 0 });
     }
+    for (const b of c.buys) if (b.receipt && !before.some(x => x.receipt === b.receipt) && b.at >= dayAgo) {
+      receipts.push({ id: b.receipt, game: game.slug, platform: b.p, at: new Date(b.at).toISOString(), amount: b.gross, n: b.n });
+    }
+    if (ledger.entries?.[c.hash] && (JSON.stringify(before) !== JSON.stringify(c.buys) || c.tester !== !!ledger.entries?.[c.hash]?.tester)) {
+      for (const b of [...before, ...c.buys]) { dirty.add(dayIn(b.at, zone)); products.add(b.product); }
+      dirty.add(c.firstDay);
+    }
+    entries[c.hash] = { last: c.last, checked: now, buys: c.buys, tester: !!c.tester };
   }
+  const history = { key: ledgerKey, value: { entries } };
+  if (changed.length > list.length) return {
+    status: 'error', write: true, facts: [{ key: ledgerKey, value: { entries, dirty: [...dirty], products: [...products] } }],
+    message: `Purchase history incomplete. ${changed.length - list.length} customers pending. Last confirmed totals retained.`,
+  };
   const players = customers.filter((c) => { if (c.tester) testers.sandbox++; return !c.tester; });
   const buys = players.flatMap((c) => c.buys.map((b) => ({ ...b, c })));
   let productOf = null;
@@ -127,16 +147,25 @@ export async function run(ctx) {
   // ---- Daily rows ----
   const rows = new Rows(game.slug, source);
   const each = (p, fn) => { fn(p); fn('all'); };
-  // Today is still being counted: its rows only ever go up (a sale the webhook reported is kept).
-  const mode = (d) => (d === today ? 'max' : undefined);
-  for (const d of dates) for (const p of [...platforms, 'all']) for (const k of ['new_customers', 'revenue', 'transactions', 'proceeds', 'buyers']) rows.add(p, d, k, 0, mode(d));
+  // Confirmed sales replace the previous snapshot, including refunds today.
+  for (const d of dirty) {
+    if (!inWindow.has(d)) { dates.push(d); inWindow.add(d); }
+    if (!inConv.has(d)) { convDates.push(d); inConv.add(d); }
+  }
+  for (const b of buys) if (inWindow.has(dayIn(b.at, zone))) products.add(b.product);
+  for (const d of dates) for (const p of [...platforms, 'all']) for (const id of products) {
+    const name = keyPart(productOf?.get(id) || id);
+    rows.add(p, d, 'revenue_by_product:' + name, 0);
+    rows.add(p, d, 'transactions_by_product:' + name, 0);
+  }
+  for (const d of dates) for (const p of [...platforms, 'all']) for (const k of ['new_customers', 'revenue', 'transactions', 'proceeds', 'buyers']) rows.add(p, d, k, 0);
   // Conversion rows are worked out whole each run, so they are set, never kept at their highest.
   for (const d of convDates) for (const p of [...platforms, 'all']) for (const k of ['conv_cohort_size', 'new_paying_customers']) rows.add(p, d, k, 0);
   for (const c of players) {
-    if (inWindow.has(c.firstDay)) each(c.p, (p) => rows.add(p, c.firstDay, 'new_customers', 1, mode(c.firstDay)));
+    if (inWindow.has(c.firstDay)) each(c.p, (p) => rows.add(p, c.firstDay, 'new_customers', 1));
     // Only a customer who has had the whole 7 days counts: a newer one who has not bought yet may still.
     if (inConv.has(c.firstDay) && c.first <= now - MATURE) {
-      const paid = c.buys.some((b) => b.at - c.first < MATURE);
+      const paid = c.buys.some((b) => b.at >= c.first && b.at - c.first < MATURE);
       each(c.p, (p) => { rows.add(p, c.firstDay, 'conv_cohort_size', 1); if (paid) rows.add(p, c.firstDay, 'new_paying_customers', 1); });
     }
     // Last seen is all RevenueCat keeps, so a day's active count is whoever was last seen on it: exact while the day
@@ -151,11 +180,11 @@ export async function run(ctx) {
   const boughtOn = new Set();
   for (const b of buys) {
     const d = dayIn(b.at, zone); if (!inWindow.has(d)) continue;
-    if (!boughtOn.has(`${b.c.id}|${d}`)) { boughtOn.add(`${b.c.id}|${d}`); each(b.p, (p) => rows.add(p, d, 'buyers', 1, mode(d))); }
+    if (!boughtOn.has(`${b.c.id}|${d}`)) { boughtOn.add(`${b.c.id}|${d}`); each(b.p, (p) => rows.add(p, d, 'buyers', 1)); }
     const id = keyPart(productOf?.get(b.product) || b.product);
     each(b.p, (p) => {
-      rows.add(p, d, 'revenue', b.gross, mode(d)); rows.add(p, d, 'transactions', b.n, mode(d)); rows.add(p, d, 'proceeds', b.proceeds, mode(d));
-      rows.add(p, d, `revenue_by_product:${id}`, b.gross, mode(d)); rows.add(p, d, `transactions_by_product:${id}`, b.n, mode(d));
+      rows.add(p, d, 'revenue', b.gross); rows.add(p, d, 'transactions', b.n); rows.add(p, d, 'proceeds', b.proceeds);
+      rows.add(p, d, `revenue_by_product:${id}`, b.gross); rows.add(p, d, `transactions_by_product:${id}`, b.n);
     });
   }
 
@@ -163,7 +192,7 @@ export async function run(ctx) {
   try {
     const qs = new URLSearchParams({ start_date: from, end_date: today, resolution: 'day', segment: 'platform' });
     const j = await get(`${base}/charts/customers_active?${qs}`), segs = j.segments || [];
-    for (const d of dates) for (const p of [...platforms, 'all']) rows.add(p, d, 'active_customers_chart', 0);
+    for (const d of dateRange(from, today)) for (const p of [...platforms, 'all']) rows.add(p, d, 'active_customers_chart', 0);
     for (const v of j.values || []) {
       const s = segs[v.segment ?? 0], p = platformOf(s?.display_name), d = ymd(v.cohort * 1000);
       if (!s?.is_total && live.has(p) && inWindow.has(d)) each(p, (q) => rows.add(q, d, 'active_customers_chart', +v.value || 0));
@@ -172,7 +201,7 @@ export async function run(ctx) {
 
   // ---- The last 48 hours, by the hour ----
   const hourOf = (t) => new Date(Math.floor(t / HOUR) * HOUR).toISOString(), since = Math.floor(now / HOUR) * HOUR - 47 * HOUR;
-  for (let t = since; t <= now; t += HOUR) for (const p of [...platforms, 'all']) rows.addHour(p, hourOf(t), 'new_customers', 0);
+  for (let t = since; t <= now; t += HOUR) for (const p of [...platforms, 'all']) for (const k of ['new_customers','revenue','transactions']) rows.addHour(p, hourOf(t), k, 0);
   for (const c of players) if (c.first >= since) each(c.p, (p) => rows.addHour(p, hourOf(c.first), 'new_customers', 1));
   for (const b of buys) if (b.at >= since) each(b.p, (p) => { rows.addHour(p, hourOf(b.at), 'revenue', b.gross); rows.addHour(p, hourOf(b.at), 'transactions', b.n); });
 
@@ -197,13 +226,13 @@ export async function run(ctx) {
     const bought = (c, t0) => c.buys.some((b) => (p === 'all' || b.p === p) && b.at >= t0);
     return {
       payers_by_range: Object.fromEntries(Object.entries(rangeStart).map(([k, t0]) => [k, players.filter((c) => bought(c, t0)).length])),
-      unique_payers: players.filter((c) => bought(c, 0)).length,
+      complete: true, unique_payers: xs.filter((c) => bought(c, 0)).length,
       matured: xs.filter((c) => c.first <= now - MATURE).length,
     };
   };
   const block = (p) => { const xs = p === 'all' ? players : players.filter((c) => c.p === p); return { ...liveFor(xs), ...payersFor(p, xs) }; };
   const left = Object.values(testers).reduce((a, n) => a + n, 0);
-  const facts = [{ key: 'revenuecat.live', value: {
+  const facts = [history, { key: 'revenuecat.live', value: {
     as_of: new Date(now).toISOString(), zone, day_started: new Date(todayStart).toISOString(),
     all: block('all'), ...Object.fromEntries(platforms.map((p) => [p, block(p)])),
     testers: { total: left, ...testers },
@@ -212,7 +241,7 @@ export async function run(ctx) {
   const daily = rows.daily, hourly = rows.hourly;
   const sum = (k) => daily.filter((r) => r.platform === 'all' && r.metric_key === k).reduce((a, r) => a + r.metric_value, 0);
   return {
-    status: 'ok', daily, hourly, facts,
+    status: 'ok', daily, hourly, facts, receipts,
     message: `${daily.length + hourly.length} rows, ${days} days: $${sum('revenue').toFixed(2)} revenue, ${sum('transactions')} transactions, ${sum('new_customers')} new customers, ${left} testers left out, ${list.length} purchase lists read${notes.length ? '. ' + notes.join('; ') : ''}`,
   };
 }

@@ -1,6 +1,6 @@
 // Authentication and entry points. Every signed-in route uses the same dashboard.
 import './style.css';
-import { radar } from './radar.js';
+import { tidewatch } from './tidewatch.js';
 import { dashboardRoute } from './routes.js';
 import { api, explain } from './api.js';
 import { startWorker, openNotifications } from './push.js';
@@ -36,7 +36,7 @@ function showApp() {
   const route = dashboardRoute(location.hash);
   if (dashboard?.restore(route)) return;
   dashboard?.close();
-  dashboard = radar(app, {
+  dashboard = tidewatch(app, {
     ...route,
     notify: () => openNotifications({ h, icon }),
     signOut,

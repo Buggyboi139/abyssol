@@ -1,20 +1,22 @@
-/* Abyssol: the page, the sign-in and the notifications dialog (src/push.js), in Radar Cockpit's midnight navy.
-   The dashboard's own rules live in src/radar.css under .rc; nothing here styles inside it. */
+/* Abyssol: the page, the sign-in and the notifications dialog (src/push.js), in Tidewatch's ocean-night.
+   The dashboard's own rules live in src/tidewatch.css under .tw; nothing here styles inside it. */
 :root {
   color-scheme: dark;
-  --page: #060a14;
-  --surface: #0d1526;
-  --surface-2: #131f38;
-  --line: rgba(148, 163, 184, 0.16);
-  --line-2: rgba(148, 163, 184, 0.3);
-  --text: #e2e8f0;
-  --text-2: #94a3b8;
-  --muted: #64748b;
-  --accent: #38bdf8;
+  --page: #070c14;
+  --surface: #0f1724;
+  --surface-2: #162235;
+  --line: #1e2d45;
+  --line-2: #2a3d5c;
+  --text: #e6edf7;
+  --text-2: #94a6bf;
+  --muted: #62748e;
+  --accent: #2dd4bf;
   --good: #10b981;
-  --critical: #f43f5e;
+  --critical: #fb7185;
   --radius: 14px;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* The same stack as Tidewatch (src/tidewatch.css --font), so the sign-in and the dialog match the dashboard. */
+  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
   font-size: 15px;
   line-height: 1.45;
 }
@@ -30,11 +32,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* ---- Buttons the sign-in and the dialog share ---- */
 .ghost { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 14px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--surface-2); color: var(--text); font-weight: 600; white-space: nowrap; }
-.ghost:hover:not(:disabled) { border-color: rgba(56, 189, 248, 0.5); color: var(--accent); }
+.ghost:hover:not(:disabled) { border-color: rgba(45, 212, 191, 0.5); color: var(--accent); }
 .ghost:disabled { opacity: 0.5; cursor: default; }
 .ghost.small { min-height: 36px; min-width: 36px; padding: 0 10px; border-radius: 999px; background: transparent; color: var(--text-2); }
-.primary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 16px; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent); color: #04121f; font-weight: 700; box-shadow: 0 0 18px rgba(56, 189, 248, 0.35); }
-.primary:hover:not(:disabled) { background: #7dd3fc; border-color: #7dd3fc; }
+.primary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 16px; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent); color: #04110f; font-weight: 700; box-shadow: 0 0 18px rgba(45, 212, 191, 0.35); }
+.primary:hover:not(:disabled) { background: #5eead4; border-color: #5eead4; }
 .primary:disabled { opacity: 0.6; cursor: default; box-shadow: none; }
 
 /* ---- Sign in ---- */
@@ -42,24 +44,24 @@ button { font: inherit; color: inherit; cursor: pointer; }
   min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
   padding: max(24px, env(safe-area-inset-top)) 18px max(24px, env(safe-area-inset-bottom));
   background:
-    radial-gradient(900px 420px at 15% -10%, rgba(56, 189, 248, 0.12), transparent 60%),
-    radial-gradient(700px 420px at 100% 0%, rgba(244, 114, 182, 0.08), transparent 60%),
+    radial-gradient(900px 420px at 15% -10%, rgba(45, 212, 191, 0.12), transparent 60%),
+    radial-gradient(700px 420px at 100% 0%, rgba(96, 165, 250, 0.08), transparent 60%),
     var(--page);
 }
-.login { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 10px; padding: 28px 24px 24px; border-radius: 20px; border: 1px solid var(--line); background: linear-gradient(180deg, rgba(19, 31, 56, 0.7), rgba(13, 21, 38, 0.97)); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.02) inset, 0 0 50px rgba(56, 189, 248, 0.1), 0 30px 60px -30px rgba(0, 0, 0, 0.9); }
+.login { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 10px; padding: 28px 24px 24px; border-radius: 20px; border: 1px solid var(--line); background: linear-gradient(180deg, rgba(22, 34, 53, 0.7), rgba(15, 23, 36, 0.97)); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.02) inset, 0 0 50px rgba(45, 212, 191, 0.1), 0 30px 60px -30px rgba(0, 0, 0, 0.9); }
 .login .brand { display: flex; align-items: center; gap: 10px; font-weight: 750; letter-spacing: 0.02em; }
 .login .brand.big { font-size: 22px; padding: 0 0 12px; }
-.login .brand .logo { width: 28px; height: 28px; color: var(--accent); filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.6)); }
+.login .brand .logo { width: 28px; height: 28px; color: var(--accent); filter: drop-shadow(0 0 8px rgba(45, 212, 191, 0.6)); }
 .login label { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-2); margin-top: 4px; }
 .login input { font: inherit; font-size: 16px; color: var(--text); background: var(--page); border: 1px solid var(--line-2); border-radius: 12px; padding: 12px 14px; min-height: 48px; width: 100%; }
-.login input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.25); }
+.login input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.25); }
 .login .primary { margin-top: 10px; width: 100%; }
 .login .ghost { width: 100%; }
 .login-note { min-height: 18px; margin: 0; font-size: 13px; color: #fda4af; }
 
 /* ---- Notifications dialog (src/push.js) ---- */
-dialog.dlg { width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 18px; background: var(--surface); color: var(--text); box-shadow: 0 0 40px rgba(56, 189, 248, 0.16), 0 30px 80px -20px rgba(0, 0, 0, 0.9); overflow: auto; overscroll-behavior: contain; }
-dialog.dlg::backdrop { background: rgba(2, 6, 14, 0.7); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+dialog.dlg { width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid rgba(45, 212, 191, 0.35); border-radius: 18px; background: var(--surface); color: var(--text); box-shadow: 0 0 40px rgba(45, 212, 191, 0.16), 0 30px 80px -20px rgba(0, 0, 0, 0.9); overflow: auto; overscroll-behavior: contain; }
+dialog.dlg::backdrop { background: rgba(2, 6, 12, 0.62); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
 dialog.dlg[open] { animation: dlg-in 0.2s ease-out; }
 @keyframes dlg-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .dlg-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 16px 10px; background: var(--surface); border-bottom: 1px solid var(--line); }
@@ -73,7 +75,7 @@ dialog.dlg[open] { animation: dlg-in 0.2s ease-out; }
 .dlg-kinds { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .dlg-kinds legend { margin-bottom: 6px; padding: 0; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .dlg-kind { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); cursor: pointer; min-height: 44px; }
-.dlg-kind:has(input:checked) { border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.08); }
+.dlg-kind:has(input:checked) { border-color: rgba(45, 212, 191, 0.45); background: rgba(45, 212, 191, 0.08); }
 .dlg-kind:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .dlg-kind input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
 .dlg-kind span { display: grid; gap: 2px; min-width: 0; }

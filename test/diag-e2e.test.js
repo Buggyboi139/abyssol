@@ -155,7 +155,7 @@ test('the regressions: first-launch load on both platforms, and nothing that lac
   expect(v.alerts.map((a) => [a.id, a.severity])).toEqual([['android|load_first_p90', 'critical'], ['ios|load_first_p90', 'critical']]);
   expect(v.alerts.map((a) => a.title)).toEqual(['Android first-launch load p90 34.0 s, was 17.0 s', 'iOS first-launch load p90 80.0 s, was 40.0 s']);
   const o = await (await call('/api/overview?range=7d', { headers: { cookie } })).json();
-  expect(o.games.map((g) => [g.game.slug, g.alerts.length])).toEqual([['pearl-tide', 2], ['chillwater-lake', 0], ['game-3', 0], ['game-4', 0]]);
+  expect(o.games.map((g) => [g.game.slug, g.alerts.length])).toEqual([['pearl-tide', 2], ['chillwater-lake', 0], ['silvermoss', 0], ['game-4', 0]]);
 });
 
 test('API to Markdown: the digest says the regressions and each panel\'s figures', async () => {

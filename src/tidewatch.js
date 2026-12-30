@@ -10,10 +10,10 @@ import { exportReport } from './report.js';
 import { fmt, ago, day, hour, dateOf, deltaText } from './format.js';
 
 const C = { teal: '#2dd4bf', sky: '#60a5fa', amber: '#f59e0b', coral: '#fb7185', em: '#10b981', violet: '#a78bfa', orchid: '#f0abfc', ink: '#e6edf7', dim: '#62748e' };
-const GAME_COLOR = { 'pearl-tide': C.teal, 'chillwater-lake': C.sky };
-const GAME_ABBR = { 'pearl-tide': 'PT', 'chillwater-lake': 'CW' };
-const GAME_NAME = { 'pearl-tide': 'Pearl Tide', 'chillwater-lake': 'Chillwater Lake' };
-const GAME_SHORT = { 'pearl-tide': 'Pearl Tide', 'chillwater-lake': 'Chillwater' };
+const GAME_COLOR = { 'pearl-tide': C.teal, 'chillwater-lake': C.sky, silvermoss: C.em };
+const GAME_ABBR = { 'pearl-tide': 'PT', 'chillwater-lake': 'CW', silvermoss: 'SM' };
+const GAME_NAME = { 'pearl-tide': 'Pearl Tide', 'chillwater-lake': 'Chillwater Lake', silvermoss: 'Silvermoss' };
+const GAME_SHORT = { 'pearl-tide': 'Pearl Tide', 'chillwater-lake': 'Chillwater', silvermoss: 'Silvermoss' };
 const PLAT = { all: 'All platforms', ios: 'iOS', android: 'Google Play' };
 const PLAT_SHORT = { all: 'All', ios: 'iOS', android: 'Android' };
 const SERIES = [
@@ -385,7 +385,7 @@ export function tidewatch(root, { slug, platform = 'all', days = 7, page = 'home
       b.tabIndex = m.id === S.mode ? 0 : -1;
       b.innerHTML = m.id === 'diag' && n ? `${m.label}<span class="alert-count" aria-label="${plural(n, 'open alert')}">${n}</span>` : m.label;
     }
-    const game = seg('game', [['both', 'Both'], ...slugs.map((s) => [s, esc(shortOf(s)), GAME_NAME[s]])], S.game);
+    const game = seg('game', [['both', 'All'], ...slugs.map((s) => [s, esc(shortOf(s)), GAME_NAME[s]])], S.game);
     const plat = seg('plat', [['all', 'All'], ['ios', 'iOS'], ['android', 'Android']], S.plat);
     const range = S.mode === 'big' ? seg('range', [[7, '7D'], [30, '30D'], [90, '90D']], S.h48 ? '' : S.days, 'range') : '';
     $('#tw-filters').innerHTML = `<div class="frow">${game}</div><div class="frow">${plat}${range}</div>`;
@@ -867,7 +867,7 @@ export function tidewatch(root, { slug, platform = 'all', days = 7, page = 'home
     let chart = emptyBox(scope.map((s) => views[s].charts.revenue?.empty).find(Boolean), 'No revenue in this range');
     if (dates.length) {
       const txAll = dates.map((_, i) => { const xs = groups.map((g) => g.tx[i]).filter(isNum); return xs.length ? sum(xs) : null; });
-      const series = [...groups.map((g) => ({ name: nameOf(g.slug), color: scope.length > 1 ? colorOf(g.slug) : S.game === 'chillwater-lake' ? C.sky : C.teal, values: g.values })), { name: 'Purchases', color: C.orchid, values: txAll, kind: 'dot', axis: 'right' }];
+      const series = [...groups.map((g) => ({ name: nameOf(g.slug), color: scope.length > 1 ? colorOf(g.slug) : colorOf(S.game), values: g.values })), { name: 'Purchases', color: C.orchid, values: txAll, kind: 'dot', axis: 'right' }];
       chart = chartBox('rev', {
         type: 'bar', labels: dates, series, height: 200, aria: `Revenue by day, last ${S.days} days`, rFmt: tickNum,
         yFmt: (v) => '$' + tickNum(v), xTick: (i) => day(dates[i]),
@@ -1100,13 +1100,13 @@ export function tidewatch(root, { slug, platform = 'all', days = 7, page = 'home
   // ======================================================== export (src/report.js)
   const sheet = $('#tw-sheet');
   const X = { scope: 'app', system: 'all', days: 7, records: true, pick: slugs[0], open: false, version: 0, report: null, preview: false, trigger: null };
-  const SCOPES = [['section', 'Current section'], ['game', 'Selected game'], ['app', 'Both games']];
+  const SCOPES = [['section', 'Current section'], ['game', 'Selected game'], ['app', 'All games']];
   const modeLabel = () => MODES.find((m) => m.id === S.mode).label;
   const recordsOk = () => X.scope !== 'section' || SECTION_PAGES[S.mode].includes('people');
   function sheetHTML() {
     const count = X.scope === 'section' ? allPlayers().length : X.scope === 'game' ? playersOf(S.game === 'both' ? X.pick : S.game).length : slugs.flatMap(playersOf).length;
     const ok = recordsOk();
-    const subs = { section: `${modeLabel()} · ${S.game === 'both' ? 'both games' : nameOf(S.game)}`, game: S.game === 'both' ? nameOf(X.pick) : nameOf(S.game), app: slugs.map(nameOf).join(' + ') };
+    const subs = { section: `${modeLabel()} · ${S.game === 'both' ? 'all games' : nameOf(S.game)}`, game: S.game === 'both' ? nameOf(X.pick) : nameOf(S.game), app: slugs.map(nameOf).join(' + ') };
     return `<div class="sheet-in x">
       <div class="sheet-head"><h2 id="twx-title">${ico('copy')} Export Markdown</h2><button class="x-btn" type="button" data-x="close" aria-label="Close">${ico('x')}</button></div>
       <div class="sheet-body">

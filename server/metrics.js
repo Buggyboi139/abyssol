@@ -49,6 +49,7 @@ export function syncBadges(raw, now = Date.now()) {
       if (r.last_status === 'error') { state = 'error'; word = 'Error'; }
       else if (r.last_status === 'skipped') {
         if (/not live|no live platform/i.test(msg)) { state = 'waiting'; word = 'Waiting for launch'; }
+        else if (/ios only/i.test(msg)) { state = 'off'; word = 'iOS only'; }
         else if (/^not connected/i.test(msg)) { state = 'off'; word = 'Not connected'; }
         else { state = 'off'; word = 'Not set up'; }
       } else {

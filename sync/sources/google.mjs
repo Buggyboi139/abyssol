@@ -25,6 +25,7 @@ const SCOPES = 'https://www.googleapis.com/auth/playdeveloperreporting https://w
 
 export async function run(ctx) {
   const { game, env, fetchImpl, days, platforms, today } = ctx;
+  if (!game.platforms?.android && !game.android_package_id) return { status: 'skipped', message: 'iOS only (no Android build)' };
   if (!platforms.includes('android')) return { status: 'skipped', message: `Android is not live (${game.platforms?.android?.status || 'pre-launch'})` };
   const pkg = game.android_package_id;
   if (!pkg) return { status: 'skipped', message: 'config/games.json has no android_package_id' };

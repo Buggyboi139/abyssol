@@ -35,7 +35,9 @@ export function livePlatforms(game, force = false) {
 
 const WORDS = { live: 'live', in_review: 'in review', prelaunch: 'pre-launch' };
 export function platformSummary(game) {
-  return ['ios', 'android'].map((p) => `${p === 'ios' ? 'iOS' : 'Android'} ${WORDS[game.platforms?.[p]?.status] || 'pre-launch'}`).join(', ');
+  const configured = ['ios', 'android'].filter((p) => game.platforms?.[p]);
+  const list = configured.length ? configured : ['ios', 'android'];
+  return list.map((p) => `${p === 'ios' ? 'iOS' : 'Android'} ${WORDS[game.platforms?.[p]?.status] || 'pre-launch'}`).join(', ');
 }
 
 /** Loads KEY=value lines from a local .env file into process.env without overriding what is already set. */

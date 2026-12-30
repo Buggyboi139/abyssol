@@ -109,8 +109,8 @@ test('before any sync, every game draws empty states and nothing throws', async 
   const r = await call('/api/overview?range=30d', { headers: { cookie } });
   expect(r.status).toBe(200);
   const o = await r.json();
-  expect(o.games.map((g) => g.game.slug)).toEqual(['pearl-tide', 'chillwater-lake', 'game-3', 'game-4']);
-  expect(o.games.map((g) => g.game.status)).toEqual(['live', 'in_review', 'prelaunch', 'prelaunch']);
+  expect(o.games.map((g) => g.game.slug)).toEqual(['pearl-tide', 'chillwater-lake', 'silvermoss', 'game-4']);
+  expect(o.games.map((g) => g.game.status)).toEqual(['live', 'in_review', 'in_review', 'prelaunch']);
   expect(o.revenue_by_game.empty).toBeTruthy();
   for (const g of o.games) for (const k of g.kpis) { expect(k.value).toBeNull(); expect(k.empty.badge).toBeTruthy(); }
 });
@@ -119,7 +119,7 @@ test('a sync fills the live platforms only, and records why the rest were skippe
   const { runs } = await mockSync();
   const by = (slug, source) => runs.find((r) => r.game_slug === slug && r.source === source);
   for (const s of ['listing', 'revenuecat', 'posthog', 'apple', 'google', 'supabase_game']) expect(by('pearl-tide', s).status).toBe('ok');
-  for (const slug of ['chillwater-lake', 'game-3', 'game-4']) for (const r of runs.filter((x) => x.game_slug === slug)) {
+  for (const slug of ['chillwater-lake', 'silvermoss', 'game-4']) for (const r of runs.filter((x) => x.game_slug === slug)) {
     expect(r.status).toBe('skipped');
     expect(r.message).toMatch(/No live platform/);
   }
@@ -181,7 +181,7 @@ test('the live game has every chart; games in review and before launch have clea
   expect(more['Uninstalls per install'].value).toBeGreaterThan(0);
   expect(more['Uninstalls per install'].value).toBeLessThan(1);
 
-  for (const [slug, badge] of [['chillwater-lake', 'In review'], ['game-3', 'Pre-launch'], ['game-4', 'Pre-launch']]) {
+  for (const [slug, badge] of [['chillwater-lake', 'In review'], ['silvermoss', 'In review'], ['game-4', 'Pre-launch']]) {
     for (const q of ['', '?range=7d&platform=ios', '?range=90d&platform=android']) {
       const r = await call(`/api/game/${slug}${q}`, { headers: { cookie } });
       expect(r.status).toBe(200);

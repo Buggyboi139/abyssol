@@ -78,15 +78,40 @@
       }
     },
     {
-      "slug": "game-3",
-      "display_name": "Game 3",
-      "env_prefix": "GAME3",
-      "status": "prelaunch",
-      "ios_bundle_id": null,
+      "slug": "silvermoss",
+      "display_name": "Silvermoss",
+      "env_prefix": "SILVERMOSS",
+      "status": "in_review",
+      "genre": "simulation",
+      "ios_bundle_id": "com.silvermoss.fairy",
       "android_package_id": null,
       "platforms": {
-        "ios": { "status": "prelaunch" },
-        "android": { "status": "prelaunch" }
+        "ios": { "status": "in_review", "app_store_id": "6853376600" }
+      },
+      "storefronts": ["us", "ca", "gb", "au", "mx", "sa"],
+      "search_terms": ["cozy fairy", "fairy", "fairy games", "fairy dress up", "fairy fashion", "fairy nail", "fairy home", "fairy life", "fairy makeup", "fairy forest"],
+      "posthog": {
+        "platform_property": "platform", "error_event": "App:Error",
+        "cohorts": {
+          "_": "As Pearl Tide's. Fill on_sale.ios with the App Store on-sale time on launch day (iOS's listing time fills in once the listing is live and app_store_id is set).",
+          "first_event": "FTUE:01_Loaded",
+          "on_sale": { "ios": {} },
+          "review_cities": { "ios": ["Cupertino"] }
+        },
+        "diagnostics": {
+          "window_days": 14,
+          "first_minutes": 5,
+          "shortage_event": "Pearls:Short",
+          "flagships": { "ios": ["^430x932_3$", "^440x956_3$", "^402x874_3$", "^1024x1366_2$", "^834x1194_2$", "^834x1210_2$", "^1032x1376_2$"] }
+        }
+      },
+      "game_db": {
+        "label": "Midnight Bloom",
+        "queries": {
+          "community_players_total": "select count(*) from runway.players where not house",
+          "community_active_players_7d": "select count(distinct p.id) from runway.players p where not p.house and (exists (select 1 from runway.ratings r where r.voter = p.id and r.at >= $1::timestamptz) or exists (select 1 from runway.entries e where e.player = p.id and e.updated_at >= $1::timestamptz))",
+          "community_weekly_entries": "select count(*) from runway.entries e join runway.weeks w on w.id = e.week join runway.players p on p.id = e.player where w.state = 'live' and not p.house"
+        }
       }
     },
     {

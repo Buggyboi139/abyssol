@@ -1,5 +1,5 @@
 // One set of destinations for the dashboard, saved links and regression pushes.
-export const slugs = ['pearl-tide', 'chillwater-lake'];
+export const slugs = ['pearl-tide', 'chillwater-lake', 'silvermoss'];
 export const reportPages = ['checkout', 'breakdown', 'diagnostics', 'loads', 'graphics', 'portfolio'];
 export const focusPages = { store: 'checkout', funnel: 'breakdown', load: 'loads', gfx: 'graphics' };
 

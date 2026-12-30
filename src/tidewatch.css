@@ -84,6 +84,7 @@ html.tidewatch body {
 .tw .seg button[aria-pressed="true"] { background: var(--inner); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-hi); }
 .tw .seg button[data-v="pearl-tide"][aria-pressed="true"] { color: var(--teal); }
 .tw .seg button[data-v="chillwater-lake"][aria-pressed="true"] { color: var(--sky); }
+.tw .seg button[data-v="silvermoss"][aria-pressed="true"] { color: var(--em); }
 .tw .frow > .seg.range, .tw .seg.range { flex: 0 0 auto; }
 .tw .seg.range button { flex: 0 0 auto; padding: 0 10px; }
 

@@ -163,15 +163,17 @@ A source with no secret set is skipped, not failed, and its badge reads
 | `SUPABASE_SERVICE_ROLE_KEY` | Both workflows | The central project's service role key. |
 | `PEARL_TIDE_REVENUECAT_API_KEY` | Hourly | A RevenueCat v2 secret key for the Pearl Tide project, with read access to charts metrics. |
 | `CHILLWATER_REVENUECAT_API_KEY` | Hourly | The same for Chillwater Lake. |
+| `SILVERMOSS_REVENUECAT_API_KEY` | Hourly | The same for Silvermoss. |
 | `<PREFIX>_REVENUECAT_EXCLUDE` | Hourly | Optional. RevenueCat customer ids or purchase ids to leave out of every number, separated by commas: your own test purchase made in production, for example. Set it with `gh secret set` so the id is never in the repository. |
 | `POSTHOG_PERSONAL_API_KEY` | Hourly | A PostHog personal API key (`phx_...`) with the `query:read` scope, scoped to every game's project. Both games are projects in one organization, so one key covers them. |
 | `PEARL_TIDE_POSTHOG_PROJECT_ID` | Hourly | The PostHog project id for Pearl Tide: `767644`. |
 | `<PREFIX>_POSTHOG_EXCLUDE` | Hourly | Optional. Analytics ids (PostHog distinct ids, comma-separated) of the owner's and household's devices, left out of the exact-day retention cohorts. App Review, TestFlight, Google's pre-launch devices and emulators are left out by `posthog.cohorts` in config/games.json. |
 | `CHILLWATER_POSTHOG_PROJECT_ID` | Hourly | The PostHog project id for Chillwater Lake: `768046`. |
+| `SILVERMOSS_POSTHOG_PROJECT_ID` | Hourly | The PostHog project id for Silvermoss: `849594`. |
 | `<PREFIX>_POSTHOG_PERSONAL_API_KEY` | Hourly | Optional. A key for one game, for a game whose project is in another PostHog account. |
 | `POSTHOG_HOST` | Hourly | Optional. `https://us.posthog.com` (the default) or `https://eu.posthog.com`. `<PREFIX>_POSTHOG_HOST` sets it for one game. |
 | `PEARL_TIDE_GAME_DB_URL` | Hourly | Optional. A read-only Postgres connection string for Pearl Tide's own Supabase project. See [A read-only role](#a-read-only-role-for-a-game-database). |
-| `CHILLWATER_GAME_DB_URL` | Hourly | Optional. The same for Chillwater Lake. |
+| `CHILLWATER_GAME_DB_URL` | Hourly | Optional. The same for Chillwater Lake (also used by Silvermoss when `SILVERMOSS_GAME_DB_URL` is unset, since both share that Supabase project). |
 | `ASC_KEY_ID` | Both | The App Store Connect API key's id. A key with the Sales and Reports role is enough for both workflows. |
 | `ASC_ISSUER_ID` | Both | The App Store Connect issuer id. |
 | `ASC_PRIVATE_KEY` | Both | The whole text of the key's `.p8` file. |
@@ -180,8 +182,8 @@ A source with no secret set is skipped, not failed, and its badge reads
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Both | Optional. The same three as on the Pages project, for [notifications](#notifications). Without them, changes are noted and nothing is sent. |
 | `GOOGLE_PLAY_BUCKET` | Daily | The `pubsite_prod_...` bucket name (Play Console, Download reports, Statistics, Copy Cloud Storage URI). Needed for installs and ratings. |
 
-Games 3 and 4 read `GAME3_*` and `GAME4_*` secrets of the same names
-(`GAME3_REVENUECAT_API_KEY`, `GAME3_POSTHOG_PROJECT_ID`, `GAME3_GAME_DB_URL`).
+Game 4 reads `GAME4_*` secrets of the same names
+(`GAME4_REVENUECAT_API_KEY`, `GAME4_POSTHOG_PROJECT_ID`, `GAME4_GAME_DB_URL`).
 The workflows already pass them. `<PREFIX>_REVENUECAT_PROJECT_ID` is optional
 for any game: without it, the key's first project is used. To give one game
 its own Apple, Google, or PostHog account, add the secret with the game's

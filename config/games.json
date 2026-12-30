@@ -81,12 +81,12 @@
       "slug": "silvermoss",
       "display_name": "Silvermoss",
       "env_prefix": "SILVERMOSS",
-      "status": "in_review",
+      "status": "live",
       "genre": "simulation",
       "ios_bundle_id": "com.silvermoss.fairy",
       "android_package_id": null,
       "platforms": {
-        "ios": { "status": "in_review", "app_store_id": "6853376600" }
+        "ios": { "status": "live", "app_store_id": "6853376600", "launched": "2026-12-30" }
       },
       "storefronts": ["us", "ca", "gb", "au", "mx", "sa"],
       "search_terms": ["cozy fairy", "fairy", "fairy games", "fairy dress up", "fairy fashion", "fairy nail", "fairy home", "fairy life", "fairy makeup", "fairy forest"],
@@ -95,7 +95,7 @@
         "cohorts": {
           "_": "As Pearl Tide's. Fill on_sale.ios with the App Store on-sale time on launch day (iOS's listing time fills in once the listing is live and app_store_id is set).",
           "first_event": "FTUE:01_Loaded",
-          "on_sale": { "ios": {} },
+          "on_sale": { "ios": { "1.0.16": "2026-12-30T22:26:14Z" } },
           "review_cities": { "ios": ["Cupertino"] }
         },
         "diagnostics": {

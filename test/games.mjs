@@ -2,7 +2,8 @@
 // state (live, in review, before launch) whatever the config says today.
 import { loadGames } from '../sync/lib/config.mjs';
 
-export const fixtureGames = () => loadGames().map((g) => (g.slug !== 'chillwater-lake' ? g : {
+const IN_REVIEW = new Set(['chillwater-lake', 'silvermoss']);
+export const fixtureGames = () => loadGames().map((g) => (!IN_REVIEW.has(g.slug) ? g : {
   ...g, status: 'in_review',
   platforms: Object.fromEntries(Object.entries(g.platforms || {}).map(([p, v]) => [p, { ...v, status: 'in_review', launched: undefined }])),
 }));

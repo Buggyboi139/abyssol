@@ -47,10 +47,17 @@ function section(title, obj) {
   return '### ' + title + '\n\n```json\n' + json + '\n```';
 }
 export function reportPart(v, page, records) {
-  const x = v.extras,
+  const x = v.extras || {},
     r = x.retention,
-    a = x.analysis,
-    c = a.current,
+    a = x.analysis;
+  if (!a || !r) {
+    return {
+      body: '## ' + clean(v.game.name) + ' · ' + names[v.platform] + ' · ' + v.days + 'D\n\n' + clean(v.state_label || 'Not live') + '. No live data yet.',
+      count: 0,
+      events: 0,
+    };
+  }
+  const c = a.current,
     p = a.previous;
   const show = (...pages) => !page || pages.includes(page);
   const chunks = [
@@ -288,16 +295,17 @@ export async function exportReport(options, state, current, slugs, cancelled, ov
     for (const n of range) {
       if (cancelled()) return;
       const v = game === slugs[state.g] ? version : '';
-      const parts = await Promise.all(
+      const parts = (await Promise.all(
         platforms.map(async (p) => {
           const view =
-            current.game.slug === game && current.days === n && current.platform === p && current.extras.retention.version === v
+            current.game.slug === game && current.days === n && current.platform === p && (current.extras?.retention?.version ?? '') === v
               ? current
               : await api.game(game, n + 'd', p, v);
           if (view.to !== current.to) throw new Error('The Central date changed. Refresh and try again.');
+          if (p !== 'all' && platforms.length > 1 && view.state !== 'live') return null;
           return reportPart(view, page, records && p === platforms[0] && n === range[0]);
         }),
-      );
+      )).filter(Boolean);
       for (const part of parts) {
         chunks.push(part.body);
         count += part.count;

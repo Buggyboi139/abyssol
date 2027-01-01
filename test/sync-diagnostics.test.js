@@ -45,6 +45,8 @@ test('a player is anyone but the owner, an emulator, App Review, or a version wi
   const x = (o) => verdict({ id: 'p', platform: 'ios', version: '1.3.13', t0: Date.parse('2026-12-06T00:00:00Z'), ua: 'Mozilla/5.0', city: 'Austin', ...o }, rules);
   expect(x({ id: 'me' })).toBe('listed');
   expect(x({ ua: 'Mozilla/5.0 (Linux; Android 14; sdk_gphone64_arm64)' })).toBe('emulator');
+  expect(x({ model: 'iPhone99.7' })).toBe('emulator');
+  expect(x({ model: 'iPhone99,1' })).toBe('emulator');
   expect(x({ city: 'Cupertino' })).toBe('review');
   expect(x({ t0: Date.parse('2026-12-05T15:00:00Z') })).toBe('review'); // five minutes before it went on sale
   expect(x({})).toBe('player');

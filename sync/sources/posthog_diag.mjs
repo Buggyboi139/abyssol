@@ -20,7 +20,7 @@
 // from a personal API key.
 import { addDays, DAY, RANGES } from '../lib/util.mjs';
 import { dayStart } from '../../server/zone.js';
-import { verdict, platformFrom, classOf, deviceOf, screenOf, quantile, secs, vcmp, ms, clean } from '../lib/players.mjs';
+import { verdict, platformFrom, classOf, deviceOf, screenOf, modelOf, quantile, secs, vcmp, ms, clean } from '../lib/players.mjs';
 
 export const VERSION = 1;
 /** game_diagnostics sections, as dashboard_diagnostics answers them and server/diagnostics.js reads them. */
@@ -74,7 +74,7 @@ export function cursorOf(row) {
 export function queries({ P, scan, first, shortage, cap = ROW_CAP, at = null }) {
   const names = ['Load:Ready', 'Load:Stopped', 'Load:NoRenderer', 'Load:Error', 'Wardrobe:LeftUnbought', ...(shortage ? [shortage] : [])].map((e) => `'${e}'`).join(', ');
   return {
-    players: `/* diag:players */ select distinct_id as id, argMax(${P}, timestamp) as plat, argMax(lower(toString(properties.$os)), timestamp) as os, argMax(toString(properties.$raw_user_agent), timestamp) as ua, argMax(toString(properties.device_model), timestamp) as model, argMax(toString(properties.$geoip_city_name), timestamp) as city, argMax(toString(properties.$geoip_country_code), timestamp) as country, argMax(toString(properties.app_version), timestamp) as version, argMaxIf(event, timestamp, event like 'Device:Screen:%') as screen, countIf(event = '${first}') as f, minIf(timestamp, event = '${first}') as t0, argMinIf(toString(properties.app_version), timestamp, event = '${first}') as v0, argMinIf(${P}, timestamp, event = '${first}') as plat0, argMinIf(lower(toString(properties.$os)), timestamp, event = '${first}') as os0, argMinIf(toString(properties.$raw_user_agent), timestamp, event = '${first}') as ua0, argMinIf(toString(properties.$geoip_city_name), timestamp, event = '${first}') as city0, argMaxIf(toString(properties.currency), timestamp, event = 'Store:Purchase') as currency from events where ${scan} group by distinct_id limit ${cap}`,
+    players: `/* diag:players */ select distinct_id as id, argMax(${P}, timestamp) as plat, argMax(lower(toString(properties.$os)), timestamp) as os, argMax(toString(properties.$raw_user_agent), timestamp) as ua, argMax(toString(properties.device_model), timestamp) as model, argMaxIf(event, timestamp, event like 'Device:Model:%') as model_ev, argMax(toString(properties.$geoip_city_name), timestamp) as city, argMax(toString(properties.$geoip_country_code), timestamp) as country, argMax(toString(properties.app_version), timestamp) as version, argMaxIf(event, timestamp, event like 'Device:Screen:%') as screen, countIf(event = '${first}') as f, minIf(timestamp, event = '${first}') as t0, argMinIf(toString(properties.app_version), timestamp, event = '${first}') as v0, argMinIf(${P}, timestamp, event = '${first}') as plat0, argMinIf(lower(toString(properties.$os)), timestamp, event = '${first}') as os0, argMinIf(toString(properties.$raw_user_agent), timestamp, event = '${first}') as ua0, argMinIf(toString(properties.$geoip_city_name), timestamp, event = '${first}') as city0, argMaxIf(toString(properties.currency), timestamp, event = 'Store:Purchase') as currency from events where ${scan} group by distinct_id limit ${cap}`,
     events: (after = null) => `/* diag:events */ select distinct_id as id, timestamp as ts, toUnixTimestamp64Micro(timestamp) as tus, toString(uuid) as uid, event, toFloat(properties.value) as value, toString(properties.app_version) as version, toString(properties.reason) as reason, toString(properties.currency) as currency from events where ${scan}${after ? ` and ${keyset(after)}` : ''} and (event in (${names}) or event like 'Load:ContextLost%' or event like 'Session:UncleanExit:%' or event like 'Gfx:Level:%' or event like 'Gfx:Lite:%' or event like 'Gfx:Drop:%' or event like 'FTUE:%' or (event like 'Store:%' and event not like 'Store:State%') or event like 'Shop:Open:%' or event like 'Help:Stuck:%') order by timestamp desc, uuid desc limit ${cap}`,
     // Each context loss and the game event just before it: a loss straight after Session:Leave (sent as the page
     // is hidden; nothing is sent on the way back) happened in the background or on the return.
@@ -126,7 +126,7 @@ export function prepare({ players: rawPlayers, events: rawEvents, lost: rawLost 
     if (!live.has(platform)) continue;
     const t0 = f ? ms(x.t0) : NaN, v0 = f ? clean(x.v0) : '', version = clean(x.version);
     const screen = screenOf(x.screen), id = String(x.id);
-    const why = decision?.why || verdict({ id, platform, version: v0 || version, t0: Number.isFinite(t0) ? t0 : undefined, ua: first(x.ua0, x.ua), city: first(x.city0, x.city) }, rules);
+    const why = decision?.why || verdict({ id, platform, version: v0 || version, t0: Number.isFinite(t0) ? t0 : undefined, ua: first(x.ua0, x.ua), model: clean(x.model) || modelOf(x.model_ev), city: first(x.city0, x.city) }, rules);
     if (why !== 'player') {
       excluded[why] = (excluded[why] || 0) + 1;
       if (why === 'unlisted') unlisted.add(`${platform === 'ios' ? 'iOS' : 'Android'} ${decision?.version || v0 || version}`);

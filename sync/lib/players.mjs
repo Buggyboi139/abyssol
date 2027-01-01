@@ -5,8 +5,8 @@
 export const vparts = (v) => String(v || '').split('.').map((x) => parseInt(x, 10) || 0);
 export const vcmp = (a, b) => { const x = vparts(a), y = vparts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 export const platformOf = (raw) => { const s = String(raw || '').toLowerCase(); return /^(ios|iphone|ipad)/.test(s) ? 'ios' : /^android/.test(s) ? 'android' : 'other'; };
-// Android emulators and Google's pre-launch report devices.
-export const EMULATOR = /sdk_gphone|google_sdk|emulator|generic_x86|HPE device/i;
+// Android emulators, Google's pre-launch report devices, and Apple's synthetic iPhone99.* devices.
+export const EMULATOR = /sdk_gphone|google_sdk|emulator|generic_x86|HPE device|\biPhone99[.,]/i;
 /**
  * A ClickHouse or ISO time as ms since the epoch. A time that names its zone (Z, +00:00, -06:00, -0600) keeps it;
  * only a time with no zone is read as UTC. NaN for none.
@@ -40,7 +40,7 @@ export function platformFrom(raw, os = '') {
  */
 export function verdict(x, { listed = new Set(), onSale = {}, cities = {} } = {}) {
   if (listed.has(String(x.id))) return 'listed';
-  if (EMULATOR.test(String(x.ua || ''))) return 'emulator';
+  if (EMULATOR.test(String(x.ua || '')) || EMULATOR.test(String(x.model || ''))) return 'emulator';
   if ((cities[x.platform] || []).includes(String(x.city || ''))) return 'review';
   const sale = onSale[x.platform] || {}, known = Object.keys(sale), v = x.version || '';
   if (sale[v]) return x.t0 < Date.parse(sale[v]) ? 'review' : 'player';
@@ -50,6 +50,9 @@ export function verdict(x, { listed = new Set(), onSale = {}, cities = {} } = {}
 
 /** '810x1080_2' from 'Device:Screen:810x1080_2' (the game's `@` reaches PostHog as `_`), or ''. */
 export const screenOf = (event) => /^Device:Screen:(\d+x\d+(?:_[\d.]+)?)/.exec(String(event || ''))?.[1] || '';
+
+/** 'iPhone99.7' from 'Device:Model:iPhone99.7', or ''. */
+export const modelOf = (event) => /^Device:Model:(.+)/.exec(String(event || ''))?.[1] || '';
 
 /**
  * iphone | ipad | android: the classes the diagnostics split by. A row that says it is an iPad (its platform

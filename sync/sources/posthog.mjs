@@ -25,7 +25,7 @@ import { dayStart, REPORT_ZONE } from '../../server/zone.js';
 import { activeWindows } from '../lib/active.mjs';
 import { summarizeEvents } from '../lib/playtime.mjs';
 import { tell } from '../lib/stories.mjs';
-import { platformOf, vcmp, verdict, platformFrom, ms, clean } from '../lib/players.mjs';
+import { platformOf, vcmp, verdict, platformFrom, modelOf, ms, clean } from '../lib/players.mjs';
 import { diagnostics, EVERY, cursorOf } from './posthog_diag.mjs';
 
 export const source = 'posthog';
@@ -111,7 +111,7 @@ export async function run(ctx) {
     const r = [];
     let cursor = null;
     for (;;) {
-      const page = await hogql(`select distinct_id as id, countIf(${F}) as f, minIf(timestamp, ${F}) as t0, toString(toDate(toTimeZone(minIf(timestamp, ${F}), '${zone}'))) as d0, argMinIf(toString(properties.app_version), timestamp, ${F}) as v, argMinIf(${P}, timestamp, ${F}) as plat, argMinIf(toString(properties.$os), timestamp, ${F}) as os, argMinIf(toString(properties.$raw_user_agent), timestamp, ${F}) as ua, argMinIf(toString(properties.$geoip_city_name), timestamp, ${F}) as city, argMax(${P}, timestamp) as recent_plat, argMax(toString(properties.$os), timestamp) as recent_os, argMax(toString(properties.app_version), timestamp) as recent_v, argMax(toString(properties.$raw_user_agent), timestamp) as recent_ua, argMax(toString(properties.$geoip_city_name), timestamp) as recent_city, ${earliest}, ${latest}, arrayMap(x -> toString(x), groupUniqArray(${D})) as days from events where ${cursor == null ? '' : 'distinct_id > ' + quote(cursor) + ' and '}timestamp < ${at(now)} group by distinct_id order by distinct_id limit ${ROW_CAP}`);
+      const page = await hogql(`select distinct_id as id, countIf(${F}) as f, minIf(timestamp, ${F}) as t0, toString(toDate(toTimeZone(minIf(timestamp, ${F}), '${zone}'))) as d0, argMinIf(toString(properties.app_version), timestamp, ${F}) as v, argMinIf(${P}, timestamp, ${F}) as plat, argMinIf(toString(properties.$os), timestamp, ${F}) as os, argMinIf(toString(properties.$raw_user_agent), timestamp, ${F}) as ua, argMinIf(toString(properties.$geoip_city_name), timestamp, ${F}) as city, argMax(${P}, timestamp) as recent_plat, argMax(toString(properties.$os), timestamp) as recent_os, argMax(toString(properties.app_version), timestamp) as recent_v, argMax(toString(properties.$raw_user_agent), timestamp) as recent_ua, argMax(toString(properties.$geoip_city_name), timestamp) as recent_city, argMax(toString(properties.device_model), timestamp) as model, argMaxIf(event, timestamp, event like 'Device:Model:%') as model_ev, ${earliest}, ${latest}, arrayMap(x -> toString(x), groupUniqArray(${D})) as days from events where ${cursor == null ? '' : 'distinct_id > ' + quote(cursor) + ' and '}timestamp < ${at(now)} group by distinct_id order by distinct_id limit ${ROW_CAP}`);
       r.push(...page);
       if (page.length < ROW_CAP) break;
       const next = page.at(-1).id;
@@ -127,7 +127,7 @@ export async function run(ctx) {
       const p = platformFrom(evidence('plat'), evidence('os'));
       const seenVersion = !started && clean(x.seen_version);
       const v = seenVersion || evidence('v'), t0 = started ? ms(x.t0) : seenVersion ? ms(x.seen_from) : undefined;
-      const why = live.has(p) ? verdict({ id: x.id, platform: p, version: v, t0, ua: evidence('ua'), city: evidence('city') }, rules) : 'inactive';
+      const why = live.has(p) ? verdict({ id: x.id, platform: p, version: v, t0, ua: evidence('ua'), model: clean(x.model) || modelOf(x.model_ev), city: evidence('city') }, rules) : 'inactive';
       rules.decisions.set(String(x.id), { why, platform: p, version: v });
       activity.push({ last_ios: x.last_ios, last_android: x.last_android, reason: why, started, platform: p, version: v });
       if (why !== 'player') {
